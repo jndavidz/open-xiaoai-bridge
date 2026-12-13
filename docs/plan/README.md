@@ -1,6 +1,11 @@
 # bridge 侧计划权威文档（项目侧）
 
 > **本文是 bridge 仓库内「计划 / 待办 / 授权 / 止损」的唯一权威源。**
+>
+> **本目录其余 6 篇是历史快照**（`asr-input-reliability.md` · `clock-deadlock-resolution.md` ·
+> `inject-relay-text-buffer-replay.md` · `native-ubus-event-shadow-20261025.md` ·
+> `pending-decisions.md` · `tts-text-escaping-fix.md`）：结论已并入本文或被推翻（见 §7 取代链），
+> **不得据其判断现状**；仅供追溯与取证。
 > 重写 **2026-10-20 夜**：把 `docs/plan/` 原有 5 篇整合为一份，并**就地修订**其中的过时断言
 > （旧版内容仍散落在各文件的历史正文与 `git log` 中，逐步收敛，见 §7 取代链）。
 >
