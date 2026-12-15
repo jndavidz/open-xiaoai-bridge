@@ -29,104 +29,11 @@
 
 ## 核心组件（判据）
 
-#### ⭐ ASR 事件的真实来源（源码级确认，2026-10-19）
-
-> 取证：`dev: reverse/lx06-firmware-reverse/run/client-monitor-reverse.md`
-> 上游源码：`coderzc/open-xiaoai` `packages/client-rust/src/services/monitor/file.rs`
-
-**`xiaoai_asr` 的 ASR 文本不经任何 IPC，是 client 轮询设备 tmpfs 上的日志文件**：
-
-```
-client（设备侧，Rust + tokio）
-  └─ loop { read_line; if EOF { sleep(10ms) } }     ← 10ms 轮询，无 inotify
-       ├─ /tmp/mico_aivs_lab/instruction.log         ← ASR 结果（原文透传，不做 JSON 解析）
-       └─ /tmp/open-xiaoai/kws.log                   ← 唤醒词
-  └─ arecord 子进程 → PCM 16k                        ← 音频（不是 ALSA API）
-```
-
-**`file.rs` 的关键三行语义**：
-
-```rust
-let mut position = metadata.len();   // ★ 启动时跳到末尾 ⇒ 不重放历史
-if current_size < position { position = 0; }      // 检测截断/重建
-sleep(Duration::from_millis(10)).await;           // 轮询间隔
-```
-
-**排障对照表**：
-
-| 症状 | 先查什么 | 不要查 |
-|---|---|---|
-| ASR 偶发丢结果 | ① **monitor 是否重启过**（每次 WS 重连 `start()` 都会 abort 旧 task，新 task 从文件末尾起 ⇒ 重启窗口内的 ASR 永久丢失）；② 设备上 `instruction.log` 是否被截断 | ❌ 网络 RTT / token / 后端 / 模型参数 |
-| 唤醒词丢事件 | `/tmp/open-xiaoai/kws.log` 同上 | ❌ KWS 模型参数 |
-| 解析失败 | ✅ 已排除：client **不做 JSON 解析**（`NewLine(String)` 原文透传），bridge 侧用 `.get()` 容错 | ❌ 别再怀疑格式 |
-
-**三个坑**：
-
-0. **LX06 硬件是 6 麦，不是 8 麦**（真机逐通道实测：ch0~ch5 有信号；ch6/ch7 非麦克风——
-   **空闲态恒零，播放时是回声参考对**，两者完全相同；`hw:0,3` 的 8ch 只是音频格式）。
-   6 路底噪接近（−59~−55 dBFS）⇒ 环形阵列等权、
-   无明显主通道 ⇒ 不要指望「取单通道最优」能提升识别率。
-   详见 [`docs/plan/asr-input-reliability.md`](docs/plan/asr-input-reliability.md) §1.1；待办见 [`docs/plan/README.md`](docs/plan/README.md) B-03
-
-
-1. **`arecord` 抢 ALSA 设备**：client 用 `arecord --quiet -t raw -D -f -r -c …` 抓麦克风，
-   与 bridge 的 `arecord -D noop` 采集**不能同时在 client 级并发** ——
-   这是 `hw:0,3` → `noop` patch 的另一面（`dsnoop` 让 1ch 与 6ch 可同时**打开**，
-   但两次独立 `arecord` 进程仍可能互抢）。
-1.5 🔴 **自己调 `arecord` 必须加 `-t raw`**：实测不加时 `-d 1` 产出 **32,044 字节**
-   （预期 32,000）⇒ 多出 **44 字节 WAVE 头**，会把 ASR 的 PCM 流整体打歪。
-   这是「低成本高杀伤」的坑（client 源码里有 `-t raw`，所以它没问题）。
-2. **延迟下限 = 10 ms 轮询**（不是网络）。调 `xiaoai_asr` 响应延迟先看这个。
-
-3. 🔴 **`InjectRelay` 的 WS 文本订阅曾整窗收不到**（bridge 侧第二根因，与上表
-   「monitor 重启」并列）：`publish_text()` 只做实时广播，而 `text_queues` 的订阅者是
-   **WS 连接时才创建** ⇒ 订阅晚于 ASR 结果产生时，那段文本永久丢失。
-   判据：bridge 日志 `[InjectRelay] texts=N`（N>0）但 WS 客户端什么都没收到。
-   ✅ **已修（2026-10-21）**：改为 `seq` + `?since=N` 断点续取 + 有界回放（`MAX_TEXT_LOG=200`），
-   且**先回放后订阅实时队列**（结构性消除顺序陷阱）。
-   ⚠️ **同一轮实测**：一句话会产生**多条** `RecognizeResult`（累积快照），`is_final` 只在最后一条
-   ⇒ 帧里必须带 `is_final`，客户端要区分「预览/提交」并**覆盖**而非追加。
-   ⚠️ **不要**用「窗口期 buffer + `open_session` 清空」的方案：清空时机与新窗口绑定，
-   会误杀「窗口结束后才连 WS」这个正常场景（详见
-   [`docs/plan/inject-relay-text-buffer-replay.md`](docs/plan/inject-relay-text-buffer-replay.md) §5）。
-
-**🚫 死通道：`kws.log`（别被 `kws.rs` 误导）**
-
-`/tmp/open-xiaoai/` 目录**根本不存在**（实测）⇒ client 的 `kws_monitor` 永远卡在
-`while !exists { sleep(10ms) }` 空转，不产生事件、无副作用。
-
-- 唯一写入方是 `examples/kws` 那套**独立方案**的 `monitor` 二进制，**当前未安装**；
-- bridge 的唤醒走**自己的 sherpa-onnx**（`core/services/audio/kws/sherpa.py`，消费 WS 的 PCM）；
-- `core/xiaoai.py` 只分支 `instruction` 与 `playing`，**从不处理 `kws` 事件**。
-
-⇒ 两条技术路线二选一，当前选 bridge 侧。**读 `kws.rs` 会以为「唤醒从这来」，实际没走过。**
-⚠ 若将来启用，先修 `kws.rs` 的 `data[0].parse().unwrap()` + `data[1]` 直接索引
-（一行坏数据即 panic，tokio task 不会自动重启）。
-
-**🔴 排障前置判据：先确认 4399 是 `ESTABLISHED`**
-
-实测 `SYN_SENT`（持续重连）时：client 活着，但连不上 NAS 的 bridge
-⇒ 没有音频 ⇒ 没有 ASR ⇒ `instruction.log` 不再增长（实测 1 小时无新写入）。
-**没有这条连接，一切下游现象都无意义**，否则会把网络故障误判成 ASR 缺陷。
-
-**⚠ 已知缺陷（不改，但要知道）**：`position = metadata.len()` 让 client 启动时跳过历史
-⇒ **monitor 重启 = 丢那段时间的 ASR**。改成 `position = 0` 会重放全部历史（可能重复执行指令），
-**当前取舍更安全，不建议改**。排障时把它当成「已知丢事件窗口」，别误判为后端故障。
-
-**🔴 另一个已知缺陷：`Speaker.play(blocking=True)` 的 TTS 文本未做 JSON 转义**
-
-`core/services/speaker.py:75` 只做了 shell 单引号转义，而 `tts_play.sh` 内部把 `$1`
-**直接插进 `{"text":"$1"}`**（无 JSON 转义）⇒ 文本含 `"` / `\` / 换行时 **JSON 破裂**：
-ubus 解析失败（`exit 1`）或文本被静默截断。
-
-- `blocking=False` 分支**安全**（走 `json_encode` = `json.dumps`）；
-- 因播报文案多为中文短句，**该缺陷一直未暴露**——属潜伏；
-- 完整取证与修法（**注意：必须先 JSON 转义、后 shell 转义，顺序反了会被破坏**）见
-  [`../docs/devices/lx06/tts-text-escaping-defect.md`](../docs/devices/lx06/tts-text-escaping-defect.md)；待办见 [`docs/plan/README.md`](docs/plan/README.md) B-04。
-
-> 方法论：Rust 二进制去符号后反编译（2104 个匿名 `poll` 状态机）性价比很低。
-> **先 `git clone` 找上游源码**是正确顺序——本轮 5 个文件就拿到了比逆向更确定的答案。
-
+> 源码级确认块（client 轮询 tmpfs 日志的证据链、`file.rs` 三行语义、排障对照表、三个坑、
+> `kws.log` 死通道、4399 前置判据、两个已知缺陷）已逐字下沉到
+> `docs/architecture-components.md`「ASR 事件的真实来源」节。**本节只留判据**：
+> ASR 文本不经 IPC，是 client 10ms 轮询设备 `/tmp/mico_aivs_lab/instruction.log`；
+> monitor 重启 = 丢那段时间的 ASR（已知取舍，不建议改）；排障先确认 4399 是 `ESTABLISHED`。
 
 #### 接新设备能力的施工纪律
 
@@ -151,9 +58,7 @@ ubus 解析失败（`exit 1`）或文本被静默截断。
 | **声纹注册闸门**（`voice_print_registing`） | 声纹注册中可能被打断 |
 | **按键提示音 + `aivs_track_post` 埋点** | 行为与原厂不一致（云端看不到这些操作） |
 
-**常用命令**：`play` / `pause` / `toggle` / `toggle_quiet` / `next` / `prev` /
-**`iot_next` / `iot_prev`**（无提示音无埋点，IoT 场景更干净）/ `mute_stat` /
-`volume_get` / `volume_set N [beep]` / `continuous_volume_set` / `volume_up` / `volume_down` / `tone <url>`
+常用命令全表见 `docs/architecture-components.md`「mphelper 常用命令全表」节。
 
 **三条容易踩错的点**：
 1. ⚠️ 取当前音量用 **`mediaplayer player_get_context`**（解析 `info.volume`），**不是** `get_media_volume`
@@ -223,10 +128,7 @@ API_SERVER_ENABLE=1 uv run main.py
 - 消息体不要重复模块名（模块名已在日志前缀中）
 - 唯一允许的裸输出：启动 ASCII banner
 
-### 全局引用 (ref.py)
-- `set_app/get_app`, `set_xiaozhi/get_xiaozhi`, `set_xiaoai/get_xiaoai`
-- `set_vad/get_vad`, `set_kws/get_kws`, `set_speaker/get_speaker`
-- `set_audio_codec/get_audio_codec`, `set_speech_frames/get_speech_frames`
+API 清单以 `core/ref.py` 为准（`set_*/get_*` 八个注册点），不在本文件复述。
 
 ### 兼容约束
 - `CLI` 环境变量不再作为功能开关，不要引入依赖 `CLI` 的运行时分支
@@ -266,12 +168,8 @@ python3 tests/test_admin_panel.py
 
 音箱上有多条独立的音频播放通道，中断时需要分别处理：
 
-| 通道 | 进程/服务 | 触发方式 | 中断方式 |
-|------|-----------|---------|---------|
-| PCM 直通 | `aplay` | `open_xiaoai_server.start_playing()` → WebSocket stream | `open_xiaoai_server.stop_playing()` |
-| 阻塞 TTS | `tts_play.sh` → `miplayer -f <file>` | `speaker.play(blocking=True)` | `killall tts_play.sh miplayer` |
-| 非阻塞 TTS | `mibrain_service` (内部播放) | `speaker.play(blocking=False)` → `ubus call mibrain text_to_speech` | `mphelper pause`（不一定可靠） |
-| 媒体播放器 | `mediaplayer` (系统守护进程) | `ubus call mediaplayer player_play_url` | `mphelper pause` / `ubus call mediaplayer player_play_operation '{"action":"pause"}'` |
+四条独立播放通道（PCM 直通 / 阻塞 TTS / 非阻塞 TTS / 媒体播放器）及其触发与中断方式，
+见 `docs/architecture-components.md`「音频播放四通道与中断方式表」节。**中断时必须分通道处理。**
 
 ### tts_play.sh 工作流程
 
@@ -280,16 +178,7 @@ python3 tests/test_admin_panel.py
 > `rm -f /tmp/tts/<path>` 清理。`tts_play.sh` 仅在合成失败时兜底；
 > 兜底路径的成败判据已登记进能力表（P0 ticket 01）：rc∈{0,1}（成功时 rc 也可能是 1）+ stderr 出现 `Failed to parse` 判失败，业务层只读结构化 `ok`。
 
-`/usr/sbin/tts_play.sh` 是设备上的阻塞 TTS 脚本，内部流程：
-1. `mphelper pause` — 暂停当前播放
-2. `ubus call mibrain text_to_speech '{"text":"...","save":1}'` — 生成音频文件到 `/tmp/tts/`
-3. `miplayer -f <path>` — 播放音频文件（子进程）
-4. `rm <path>` — 清理临时文件
-
-**关键注意事项**：
-- 杀掉 `tts_play.sh` **不会**自动杀掉子进程 `miplayer`，必须同时 `killall miplayer`
-- `miplayer` 是一次性播放器（非守护进程），杀掉后不影响后续 TTS 调用
-- busybox 的 `pkill` 无法匹配到 `miplayer`，必须用 `killall`
+设备侧 `tts_play.sh` 的内部四步与三条注意事项见 `docs/architecture-components.md`「tts_play.sh 设备侧内部流程」节。
 
 ### 录音通道
 
@@ -320,18 +209,8 @@ TTS 播报期间 KWS 从未被暂停 → 播报文案命中自身词表 → 音�
 
 **实现**：`core/services/audio/kws/__init__.py`
 
-| 方法 | 作用 |
-|---|---|
-| `gate_on(reason, max_seconds)` | 开闸门（引用计数 +1），返回 token；挂兜底 timer |
-| `gate_off(token)` | 关闸门（-1）；归零时 reset Sherpa 流 |
-| `paused`（派生属性） | `_conv_paused or 闸门计数>0` —— 会话暂停与播放闸门**正交** |
-| `gate_status()` | `(计数, 原因列表)`，供可观测性 |
-
-**落点**（P0 ticket 02/03 起全部收敛到 `speaker.announce`）：
-1. `speaker.announce(...)`（`core/services/speaker.py`）—— **唯一权威位置**：双闸门 + 词表安全检查 +
-   完成等待 + finally 归还；`/api/play/text`（票 02）、`/api/play/url`、`/api/play/file`、
-   `deploy/config.py` 的 `_run_steps`（均票 03）已全部切换
-2. ~~各入口的 mic_gate/`gate_on` 手工编排~~ 已删除——闸门知识只活在 announce 与 KWS 类内
+闸门 API 表（`gate_on` / `gate_off` / `paused` / `gate_status`）与落点收敛记录见
+`docs/architecture-components.md`「KWS 播放闸门 API 表与落点收敛记录」节。
 
 **硬约束**：
 - 必须 `try/finally`（异常也要 `gate_off`），否则 KWS 永久失效
@@ -389,7 +268,8 @@ uv venv .venv-test && uv pip install --python .venv-test/bin/python aiohttp webs
 PYTHONPATH=. .venv-test/bin/python -m unittest discover -s tests -t tests -p "test_*.py"
 ```
 
-当前基线：**1110 tests OK (skipped=3)**（2026-11-02，含本轮 `test_kws_sherpa_config.py` +5：主路 score/threshold/max_active_paths 全来自配置）。口径：b6ae705 上为 810 项（含 5 个夹具滞后失败，B-01 补齐两处对话 fake 的 `note_raw_turn_text` 后全绿），B-02 新增 18 项设备命令 quoting / loop 闸门 = 828，B-03 新增 18 项完成代次/质量门用例 = 846，B-04 新增 11 项托管 store/executor = 857，B-05 新增 19 项命令/事件/SSE = 876，B-06 新增 27 项 EOF/后端矩阵/运行期/迁移 = 903，B-05 收尾（预算/observed/CORS）新增 6 项 = 909，B-07 focus/四 provider 新增 18 项 = 927，接线新增 7 项 = 934，真机修复（`unknown` 不接管、媒体命令单轮、去抖 5s）后 = 951，B-09 GENA 新增 15 项 = 966，B-08 设备执行接线新增 10 项 = 976（同批含解析器用例 = 980），duration 补写/快照字段 = 981，推进失败跳过（#12）= 985，并发推进守卫（#13）= 986，裸媒体命令 +19 = 1008，stop-unknown +2 = 1010，livez/readyz/traceparent +5 = 1015，native 僵尸 watchdog +1 = 1016，stop 设备确认 +1 = 1017，focus 健康面 +1 = 1018，阻塞播报起播序号（§15 #9）+2 = 1020，命令路径首次起播失败可见停止 +2 = 1022，长播报质量门（§15 #10，§7.1.6）+4 = 1026，纯动作提示音（§1.5）+3 = 1029，对话内裸媒体命令提示音（stop/pause）+5 = 1034，六麦波束 fixed/DOA/契约 +9 = 1043（2026-10-31，`test_audio_beamform.py`），影子 KWS 文件发现/日志 +6 = 1049（2026-10-31，`test_kws_shadow.py`）；acfd529 时实测 1056（较上记 +7，未逐项归因）；影子命中留证 PCM / context 修正 / ch0 计数（`test_kws_shadow.py` 重构）+13 = 1069（2026-11-01）；停止聆听确认闸门（`test_commands.py`）+3 = 1072（`1d6d9e4`）；keywords.py 模型适配 +4 = 1076（2026-11-02，`1e53ecf`/`9a04981`，含显示名用例）；B-36 批次（pcm 后端 / 命令 payload 透传 / seek 走设备执行器 / 录音接收）累计 +29 = **1105**（未逐项归因）；KWS 主路参数配置化 `test_kws_sherpa_config.py` +5 = **1110 OK (skipped=3)**（2026-11-02）。⚠ 该累计数已被后续批次抬高且未逐项归因——**2026-11-04 本机实测 1266 OK (skipped=3)**（同树未含本票时 1252）：lx06-beamform-8ch 票 01 = `test_audio_beamform.py` 15→24（+9：8ch 参与通道、参考声道排除、坐标告警与反例、子集收窄与 ≥2 路边界）+ 新文件 `tests/test_xiaoai_audio_wiring.py` +5（标定注入、构建回落、健康字段）。历史：706（2026-10-27，B-31/B-32 批后）。每次 main 合入后应复跑此基线；现场树若含他票未提交的测试工作，计数会高于基线，按文件归属折算。B-37 外部文本入口批（`test_external_text{,_turn,_api}.py`）+71 = **1337 OK (skipped=3)**（2026-11-16，施工前 HEAD `5d0f443`）。onnxruntime/sherpa-onnx 等重依赖仅功能运行需要，测试不需要（`test_pipeline.py` 自带 sherpa_onnx stub）。
+当前基线**以本机实测为准**（跑上面的命令）；历史累计与未逐项归因段已下沉到
+`docs/architecture-components.md`「测试基线历史累计」节，不在本文件维护。
 
 ## 部署唯一权威（铁律，2026-11-21）
 
