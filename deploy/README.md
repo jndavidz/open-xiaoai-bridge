@@ -45,7 +45,7 @@ ssh zxsadmin@10.10.10.2 'cd /volume2/docker/open-xiaoai-bridge && /usr/local/bin
 > 脚本存于 [`deploy/lx06/timefix.sh`](../../deploy/lx06/timefix.sh)（说明：[`deploy/lx06/README.md`](../../deploy/lx06/README.md)），
 > **何时施工由用户决定**。
 >
-> 取证：逆向侧 `D:\_work\dev\reverse\lx06-firmware-reverse\run\clock-desync-boot-deadlock.md`
+> 取证：逆向侧 `D:\_work\dev\reverse\lx06-firmware-reverse\run\2026-10-18-lx06-clock-desync-boot-deadlock.md`
 > 安全通告：`docs/plan/security-advisory-lx06-local-dos-and-creds.md` §15
 
 **问题**：LX06 的 RTC 无效（`rtc0` = `2015-01-01`），`/etc/init.d/boot` 的 `time_init_buildtime()`

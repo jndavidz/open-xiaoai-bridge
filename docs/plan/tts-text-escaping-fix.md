@@ -78,7 +78,7 @@ bridge 的播报文案（HA↔音箱 TTS、场景播报）多为中文短句，
 曾列两种可能（① 报错 ② 容错解析成 `{"text":"他说"}` 而静默截断），
 **② 不存在** —— 3 种 payload 变体（`save` 在前/在后/不传）全部 `rc=255`，blobmsg 严格拒收。
 补充：换行/Tab（真控制字符或 `\n`/`\t` 字面量）**都不触发**，判据是**JSON 合法性**而非字符本身。
-取证：`run/tts-e1-runtime-verification.md`。
+取证：`run/2026-10-20-lx06-tts-e1-runtime-verification.md`。
 
 ---
 
@@ -196,6 +196,6 @@ for c in cases:
 
 | ID | 结论 |
 |---|---|
-| ~~TTS-E1~~ | ✅ **已闭合**：报错（`rc=255` 整条拒收），**无截断路径**（`run/tts-e1-runtime-verification.md`） |
+| ~~TTS-E1~~ | ✅ **已闭合**：报错（`rc=255` 整条拒收），**无截断路径**（`run/2026-10-20-lx06-tts-e1-runtime-verification.md`） |
 | ~~TTS-E2~~ | ✅ **已排查**：全仓 4 处「shell 套 JSON」，仅 `speaker.py:75` 一处有洞（其余 3 处走 `json_encode`） |
 | ~~TTS-E3~~ | ✅ **已解**：`info` 是**字符串**（内层再一层 JSON，只有 `path` 一个键），`path` 为裸路径无 `file://`；清理责任在调用方（`/tmp` 易失、不改则堆积） |

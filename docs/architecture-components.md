@@ -280,7 +280,7 @@ OpenClaw 网关客户端，管理 WebSocket 连接、消息分发、自动重连
 
 #### ⚠️ 设备能力扩展面（逆向已解出，但 bridge **尚未接入**）
 
-> 来源：固件逆向任务 `dev: reverse/lx06-firmware-reverse/run/open-xiaoai-integration-map.md`
+> 来源：固件逆向任务 `dev: reverse/lx06-firmware-reverse/run/2026-10-19-lx06-open-xiaoai-integration-map.md`
 >
 > **精确盘点**：`grep -rhoE "ubus call [a-z_]+ [a-z_0-9]+" --include=*.py .` ⇒ bridge **只用 4 个** ubus 调用
 > （`pnshelper event_notify` / `mibrain text_to_speech` / `mibrain ai_service` / `mediaplayer player_play_url`），
@@ -313,7 +313,7 @@ OpenClaw 网关客户端，管理 WebSocket 连接、消息分发、自动重连
 > **当前 bridge 没有存活检测。** 详见 [`../docs/devices/lx06/mediaplayer-api.md`](../../docs/devices/lx06/mediaplayer-api.md) §2.6；
 > 待办见 [`docs/plan/README.md`](../docs/plan/README.md) **B-07**。
 >
-> 🔴 **复位纪律（2026-10-20 故障复盘，见逆向侧 `run/fault-postmortem-2026-10-20.md`）**：
+> 🔴 **复位纪律（2026-10-20 故障复盘，见逆向侧 `run/2026-10-20-lx06-fault-postmortem.md`）**：
 > 本轮故障是**断电上电才彻底消失**的 ⇒ 排障时**优先建议用户断电上电**（最彻底、最省时），
 > 不要反复 ubus 试探延长故障窗口。
 > ⚠️ 订正：初版曾写"本设备 reboot 走 kexec 不清驱动"——已证伪（本机 `reboot_mode=cold_boot`、
@@ -405,7 +405,7 @@ HTTP REST API 服务器（aiohttp），端口可配（默认 9092）。
 >
 > ⇒ 设备**不提供任何原生开麦通道**。`/api/audio_input` 因此是**架构级唯一路径，务必保持高可用，
 > 不可视为可重构的临时方案**。取证：`docs/devices/lx06/ai-crontab-cmds.md` §4.1、
-> 逆向侧 `run/l05b-cross-check-backref.md` §1。
+> 逆向侧 `run/2026-10-19-lx06-l05b-cross-check-backref.md` §1。
 
 ### 后台管理面板 (core/services/admin_api.py)
 
@@ -591,7 +591,7 @@ LLM function calling 的内嵌工具注册表（lineage 阶段 1.5，需求⑤"�
 
 #### ⭐ ASR 事件的真实来源（源码级确认，2026-10-19）
 
-> 取证：`dev: reverse/lx06-firmware-reverse/run/client-monitor-reverse.md`
+> 取证：`dev: reverse/lx06-firmware-reverse/run/2026-10-19-lx06-client-monitor-reverse.md`
 > 上游源码：`coderzc/open-xiaoai` `packages/client-rust/src/services/monitor/file.rs`
 
 **`xiaoai_asr` 的 ASR 文本不经任何 IPC，是 client 轮询设备 tmpfs 上的日志文件**：

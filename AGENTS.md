@@ -47,7 +47,7 @@
 
 #### ⭐ 优先复用原厂 CLI：`mphelper`（别自己拼 ubus）
 
-> 取证：逆向侧 `run/mphelper-playback-cli.md`；落地参考 [`../docs/devices/lx06/mphelper-playback-cli.md`](../docs/devices/lx06/mphelper-playback-cli.md)
+> 取证：逆向侧 `run/2026-10-19-lx06-mphelper-playback-cli.md`；落地参考 [`../docs/devices/lx06/mphelper-playback-cli.md`](../docs/devices/lx06/mphelper-playback-cli.md)
 
 原厂提供了一个**完整的播控 CLI**（`/usr/bin/mphelper`，shell 脚本），
 把播放/音量操作都封装好了，且包含 bridge 自己拼 ubus 时**缺失的三样东西**：

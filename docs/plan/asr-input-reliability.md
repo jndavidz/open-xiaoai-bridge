@@ -2,7 +2,7 @@
 
 > 本文的「待办 / 授权 / 排序」已并入 [`README.md`](README.md)（**项目侧计划唯一权威**）；本文只保留**深度取证与方案细节**，过时断言已在 `README.md` §7 取代链登记。
 > 状态：**建议文档（未施工）**。本文只提出方案，不改任何代码。
-> 取证：`D:\_work\dev\reverse\lx06-firmware-reverse\run\client-monitor-reverse.md`
+> 取证：`D:\_work\dev\reverse\lx06-firmware-reverse\run\2026-10-19-lx06-client-monitor-reverse.md`
 > 上游源码：`coderzc/open-xiaoai` `packages/client-rust`（commit `14e1034`）
 > 日期：2026-10-19
 
@@ -71,7 +71,7 @@ ch5      -      -      -      -      -   1.000
 
 > ⚠️ **量化值已被复测修正**：另一次真机实测（同一 `noop` 入口、不同声场）得
 > 非对角平均 **0.111**（范围 −0.180~0.318），比本文的 0.573 低得多 ⇒ **独立性更强**。
-> 两次差异来自声场而非方法；**引用时用 0.111**（`run/n2-six-mic-array-verified.md` §2）。
+> 两次差异来自声场而非方法；**引用时用 0.111**（`run/2026-10-20-lx06-n2-six-mic-array-verified.md` §2）。
 
 ### 1.1.2 ⭐ 1ch 下混 vs 单通道：下混损失（本文 3.8 dB，复测修正为 8.33 dB）
 
@@ -86,7 +86,7 @@ ch5      -      -      -      -      -   1.000
 > **8.33 dB peak / 10.54 dB rms**（本文对比的是 crest 最高的 ch4，不是能量最强的 ch5）。
 > 差异原因是「基准通道选错了」而非测量错 ⇒ **施工依据用 8.33 dB**（更保守）。
 > 同时给出波束增益对照：6 路同相叠加 **+15.56 dB**，仅「动态选最强单麦」**+8.3 dB**。
-> 取证：`run/n2-six-mic-array-verified.md` §3。
+> 取证：`run/2026-10-20-lx06-n2-six-mic-array-verified.md` §3。
 原因是 6 路相位不同，简单平均会**互相抵消**部分峰值能量。
 
 **这是「取单通道可能优于下混」的量化依据**，而非猜测。
@@ -310,7 +310,7 @@ tcp  0  1  10.10.10.20:49106  10.10.10.2:4399  SYN_SENT    ← 一直连不上
 |---|---|
 | `../devices/lx06/ir-agent-api.md` | 红外，与本文无关 |
 | `../../../docs/plan/home-theater-automation-plan.md` | 取 `xiaoai_asr` 模式的原因（NAS 算力） |
-| 逆向侧 `run/client-monitor-reverse.md` | 本文的取证来源（含 `file.rs` / `record.rs` 全文分析） |
+| 逆向侧 `run/2026-10-19-lx06-client-monitor-reverse.md` | 本文的取证来源（含 `file.rs` / `record.rs` 全文分析） |
 
 ---
 

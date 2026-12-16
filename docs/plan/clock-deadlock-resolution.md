@@ -3,7 +3,7 @@
 > 本文的「待办 / 授权 / 排序」已并入 [`README.md`](README.md)（**项目侧计划唯一权威**）；本文只保留**深度取证与方案细节**，过时断言已在 `README.md` §7 取代链登记。
 > 状态：**待用户授权**（会改设备状态或发起云端请求）
 > 索引：[`pending-decisions.md`](pending-decisions.md) §4
-> 上游取证：`D:\_work\dev\reverse\lx06-firmware-reverse\run\libmico-common-system-runtime.md` §3
+> 上游取证：`D:\_work\dev\reverse\lx06-firmware-reverse\run\2026-10-19-lx06-libmico-common-system-runtime.md` §3
 > **根因已于 2026-10-19 确证**（此前 `timefix.sh` 的注释是推测，现升级为确证）
 
 ---
@@ -167,5 +167,5 @@ POST/GET https://api2.mina.mi.com/ping/time
 |---|---|
 | CLK-1 | `matool_*` 家族是否有现成 timesync 子命令（只读可查；**已不阻塞** —— 可直接 GET `ping/time`） |
 | CLK-2 | `ma_api_call` 结构体完整布局（已知 `+8` = api 名；写 C 桩的最后一步） |
-| ~~CLK-3~~ | ✅ **已闭合**：`ping/time` **完全无鉴权**，GET 即返回毫秒时间戳（`run/cloud-side-trios-verification.md`） |
+| ~~CLK-3~~ | ✅ **已闭合**：`ping/time` **完全无鉴权**，GET 即返回毫秒时间戳（`run/2026-10-19-lx06-cloud-side-trios-verification.md`） |
 | CLK-4 | `touch /tmp/ntp.status` 但时钟仍错误时，下游会怎样（证书校验失败？） |

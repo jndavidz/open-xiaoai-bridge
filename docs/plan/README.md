@@ -43,21 +43,21 @@
 
 | 项 | 事实 | 取证 |
 |---|---|---|
-| 麦克风 | **6 麦**（`hw:0,3` 以 8ch 暴露；ch6/ch7 非麦克风：空闲恒零、**播放时为回声参考对**——2026-10-31 勘误，workspace `docs/devices/lx06/mic-array-6ch-capture.md` §11） | `run/n2-six-mic-array-verified.md` §1 |
+| 麦克风 | **6 麦**（`hw:0,3` 以 8ch 暴露；ch6/ch7 非麦克风：空闲恒零、**播放时为回声参考对**——2026-10-31 勘误，workspace `docs/devices/lx06/mic-array-6ch-capture.md` §11） | `run/2026-10-20-lx06-n2-six-mic-array-verified.md` §1 |
 | 采集入口 | `noop` ≡ `mico_record`（`dsnoop`），可与 `mipns-xiaomi` 并发 | 同上 §4.1 / §4.2 |
 | 采集规格 | `-c 6 -f S16_LE -r 16000` 一次到位（ALSA plug 做 48k/S32→16k/S16 + 裁通道），**192 KB/s** | 同上 §4.5 |
 | `channels` 来源 | bridge 经 RPC 下发的 `AudioConfig`（client `.rodata 0xbcf1a` 只有 argv 骨架）⇒ **改 bridge 常量即可，client 不用重编** | 同上 §4.5；`plan/ROADMAP.md` §3.2 |
-| 闭麦入口 | `pnshelper event_notify {"src":3,"event":7}`（闭）/ `{"src":3,"event":8}`（开）：**立即生效、非阻塞** | `run/pnshelper-src-event-exact-enum.md` |
-| 闭麦与采集 | 关麦**不关 ALSA 采集**（8ch 仍可抓）⇒ 可与 bridge 自己的 KWS 并存 | `run/local-control-api.md` §3.3 |
+| 闭麦入口 | `pnshelper event_notify {"src":3,"event":7}`（闭）/ `{"src":3,"event":8}`（开）：**立即生效、非阻塞** | `run/2026-10-19-lx06-pnshelper-src-event-exact-enum.md` |
+| 闭麦与采集 | 关麦**不关 ALSA 采集**（8ch 仍可抓）⇒ 可与 bridge 自己的 KWS 并存 | `run/2026-10-20-lx06-local-control-api.md` §3.3 |
 | 开麦与判据 | `event:8` 幂等、`ubus -S` 格式见事实层；`set_mic` 已按回读判定（ticket 03/10） | `ws: docs/devices/lx06/pnshelper-event-space.md` §3.5/§3.6 |
-| `alarm micmute` | ❌ **不是闸门**：是闹钟响铃静音流程（回调 `sleep(7)` → `pns mic_off` → 播放 → `pns mic_on`），`{h,m,s}` 是**到期时刻**、调用阻塞约 7 s | `run/local-tts-playback-api.md` §5.2；`run/plan/ROADMAP.md` §3.1 |
-| 播放完成事件 | `play_status_broadcast_event`：`status:1` 开始 / `status:0` 结束，**严格成对**（12/12）；**无 id** | `run/play-status-event-full-lifecycle.md` |
-| 事件发送者 | ❌ **不是** `mode_manager`（该名字不是 ubus 对象） | `run/device-local-http-and-event-source-correction.md` §2 |
-| 音量量纲 | 档位 0–100（`player_set_volume`，无钳位）/ 百分比（`player_set_continuous_volume` 0–100）/ `get_media_volume` 非线性 25–255 / `amixer` 恒 85% 不随动 | `run/volume-caliber-mismatch.md` |
-| `tts_play.sh` rc | **成功也返 1**（尾行 `[ ... ] && {...}` 短路）；另有 `my_log` 未定义 | `run/tts-e1-runtime-verification.md` |
-| TTS 直取 | `text_to_speech {save:1,play:0}` 零凭证落盘 `/tmp/tts/*.mp3`；`file://` 播放会触发完成事件 | `run/tts-audio-direct-fetch.md` |
-| 设备内存 | 118 MB、无 swap，常态 free 2.8–5.9 MB；`mediaplayer` 崩后 **procd `retry=0` = 无限重启（会自愈）** | `run/mediaplayer-crash-no-respawn.md` |
-| 设备校时 | `https://api2.mina.mi.com/ping/time` **完全无鉴权**，GET 返回 `{"data":{"t":<ms>}}`，RTT 124–170 ms | `run/cloud-side-trios-verification.md` |
+| `alarm micmute` | ❌ **不是闸门**：是闹钟响铃静音流程（回调 `sleep(7)` → `pns mic_off` → 播放 → `pns mic_on`），`{h,m,s}` 是**到期时刻**、调用阻塞约 7 s | `run/2026-10-19-lx06-local-tts-playback-api.md` §5.2；`run/plan/ROADMAP.md` §3.1 |
+| 播放完成事件 | `play_status_broadcast_event`：`status:1` 开始 / `status:0` 结束，**严格成对**（12/12）；**无 id** | `run/2026-10-20-lx06-play-status-event-full-lifecycle.md` |
+| 事件发送者 | ❌ **不是** `mode_manager`（该名字不是 ubus 对象） | `run/2026-10-20-lx06-device-local-http-and-event-source-correction.md` §2 |
+| 音量量纲 | 档位 0–100（`player_set_volume`，无钳位）/ 百分比（`player_set_continuous_volume` 0–100）/ `get_media_volume` 非线性 25–255 / `amixer` 恒 85% 不随动 | `run/2026-10-20-lx06-volume-caliber-mismatch.md` |
+| `tts_play.sh` rc | **成功也返 1**（尾行 `[ ... ] && {...}` 短路）；另有 `my_log` 未定义 | `run/2026-10-20-lx06-tts-e1-runtime-verification.md` |
+| TTS 直取 | `text_to_speech {save:1,play:0}` 零凭证落盘 `/tmp/tts/*.mp3`；`file://` 播放会触发完成事件 | `run/2026-10-20-lx06-tts-audio-direct-fetch.md` |
+| 设备内存 | 118 MB、无 swap，常态 free 2.8–5.9 MB；`mediaplayer` 崩后 **procd `retry=0` = 无限重启（会自愈）** | `run/2026-10-20-lx06-mediaplayer-crash-no-respawn.md` |
+| 设备校时 | `https://api2.mina.mi.com/ping/time` **完全无鉴权**，GET 返回 `{"data":{"t":<ms>}}`，RTT 124–170 ms | `run/2026-10-19-lx06-cloud-side-trios-verification.md` |
 
 🔴 **禁区（绝对不调）**：`miio` 全对象、`messagingagent identify_device/set_kv`、`service` 写组、`system reboot/sysupgrade/watchdog`、
 `mediaplayer player_event`、`notify` 整对象、DLNA 开启。完整清单见 `run/plan/ROADMAP.md` §4.2。
@@ -218,7 +218,7 @@ finally:
 ⇒ 文本含 `"` 或 `\` 时 JSON 破裂。
 
 **真机实测已定案**：不是「静默截断」，而是 ubus **整条拒收**（`rc=255` + `Failed to parse message data`），
-不生成音频、请求根本没到 `mibrain`（`run/tts-e1-runtime-verification.md`）。
+不生成音频、请求根本没到 `mibrain`（`run/2026-10-20-lx06-tts-e1-runtime-verification.md`）。
 
 **修法（顺序不能反：先 JSON，后 shell）**：
 
@@ -404,13 +404,13 @@ procd respawn 语义**，是权威探针。`respawn.retry=0` = **无限重启**�
 |---|---|
 | `pending-decisions.md`（6 项待定索引） | **本文 §2**（1/2/6 → B-09、B-04；3 → B-02；4 → B-10；5 → §2 台账结案） |
 | `asr-input-reliability.md`「8ch 阵列」 | ❌ 6 麦（ch6/ch7 空闲恒零；播放时为回声参考对，2026-10-31 勘误 → workspace mic-array §11）→ §1 |
-| `asr-input-reliability.md`「下混损失约 3.8 dB」 | ❌ **8.33 dB peak / 10.54 dB rms** → `run/n2-six-mic-array-verified.md` §3 |
+| `asr-input-reliability.md`「下混损失约 3.8 dB」 | ❌ **8.33 dB peak / 10.54 dB rms** → `run/2026-10-20-lx06-n2-six-mic-array-verified.md` §3 |
 | `asr-input-reliability.md`「非对角相关 0.573」 | ❌ **0.111**（声场不同，独立性更强）→ 同上 §2 |
 | `asr-input-reliability.md`「6ch 直采需改 client，已排除」 | ❌ `channels` 由 bridge 下发 ⇒ 不需改 client → §1、§3.3（B-03） |
-| `asr-input-reliability.md`「两个都直接开 `hw:0,3` 会冲突」 | ⚠️ 精确化为：**都走 `noop` 时可并发**（`dsnoop`）→ `run/n2-six-mic-array-verified.md` §4.2 |
-| `tts-text-escaping-fix.md`「TTS-E1 报错 or 静默截断，未测」 | ❌ 已真机定案：**只有报错**（`rc=255`，整条拒收，不生成音频）→ `run/tts-e1-runtime-verification.md` |
+| `asr-input-reliability.md`「两个都直接开 `hw:0,3` 会冲突」 | ⚠️ 精确化为：**都走 `noop` 时可并发**（`dsnoop`）→ `run/2026-10-20-lx06-n2-six-mic-array-verified.md` §4.2 |
+| `tts-text-escaping-fix.md`「TTS-E1 报错 or 静默截断，未测」 | ❌ 已真机定案：**只有报错**（`rc=255`，整条拒收，不生成音频）→ `run/2026-10-20-lx06-tts-e1-runtime-verification.md` |
 | `tts-text-escaping-fix.md` §6「TTS-E1/TTS-E2/TTS-E3 未解决」 | E1 已闭合（同上）；E2 已排查（全仓 4 处仅 1 处有洞）；E3 = `save:1` 返回 `info.path` 内层 JSON，清理责任在调用方 |
-| `clock-deadlock-resolution.md`「CLK-3 是否需认证头」 | ❌ `ping/time` **完全无鉴权** → `run/cloud-side-trios-verification.md` |
+| `clock-deadlock-resolution.md`「CLK-3 是否需认证头」 | ❌ `ping/time` **完全无鉴权** → `run/2026-10-19-lx06-cloud-side-trios-verification.md` |
 | `clock-deadlock-resolution.md`「路线 C 替代 timefix.sh」 | ⚠️ 精确化为**互补**：`timefix.sh` 破 TLS 死锁（第一步），`ping/time` 精校（第二步）→ §3.8 |
 | `clock-deadlock-resolution.md`「CLK-1 `matool_*` 是否有 timesync 子命令」 | ⬜ 仍是流水项，但**已不阻塞**（`ping/time` 可 GET 直调） |
 | `inject-relay-text-buffer-replay.md` §4「代码改动未提交，等定夺」 | → 并入 **B-09**（工作区改动仍在，须先修顺序陷阱） |
@@ -429,5 +429,5 @@ procd respawn 语义**，是权威探针。`respawn.retry=0` = **无限重启**�
 🔴 **取回 TTS 音频一律 `ssh … 'cat <path>'`；`nano_httpd` 8888 为「取完即删」的一次性通道，禁用。**
 每次成功 GET（含中途断连）后它会 `unlink` 请求的文件本身（`nano_httpd` 的 `sub_10FD0:0x116d0`；原厂
 `player_play_url http://localhost:8888/…` 也在播放开始前就删），同一文件第二次恒 `000` ⇒ **无重试窗口**。
-取证：`docs/devices/lx06/tts-audio-direct-fetch.md` §0.0 · 逆向侧 `run/device-local-http-and-event-source-correction.md` §1.4。
+取证：`docs/devices/lx06/tts-audio-direct-fetch.md` §0.0 · 逆向侧 `run/2026-10-20-lx06-device-local-http-and-event-source-correction.md` §1.4。
 
