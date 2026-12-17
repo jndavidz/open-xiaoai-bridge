@@ -42,7 +42,18 @@ check_file() {
 
 echo "=== preflight: repo deploy/ vs NAS $DIR ==="
 check_file docker-compose.yml
-check_file config.py
+# config.py 是 bind-mount 的运行期配置、不在 git 跟踪（ls-files 无此路径）——
+# 不是"仓库权威文件"，比对值会产生假漂移（2026-12-17 shadow_sources 误报）。
+# 降为只检查结构键存在（值属 NAS/运行期，不入库不比对）。
+echo "=== config.py（非版本化配置：只查结构键，不比对值）==="
+for key in event_plane source shadow_sources; do
+  if ssh -o BatchMode=yes "$NAS" "grep -q '$key' $DIR/config.py" 2>/dev/null; then
+    echo "OK   config.py 含键 $key"
+  else
+    echo "🔴 config.py 缺键 $key（结构漂移）"
+    rc=1
+  fi
+done
 
 echo "=== 必填 .env 键（值不入库；缺键 = 功能静默失败）==="
 REQUIRED="OPEN_XIAOAI_TOKEN ADMIN_TOKEN BRIDGE_TOKEN SONGLOFT_PASSWORD"

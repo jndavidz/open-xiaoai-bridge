@@ -24,9 +24,14 @@
 > ⚠️ 直接 `docker compose restart` 上游镜像 = 功能 broken：喊「停止聆听」时
 > `get_kws().disable_listening()` 在镜像里不存在 → `AttributeError`。**务必重建镜像并 recreate。**
 
-## 1. 构建（两条路径，二选一）
+## 1. 构建（唯一权威：WSL 侧 `deploy/build-image.sh`）
 
-### 路径 A：WSL 桌面机构建 → 推送 NAS（推荐，2026-08-26 实战验证）
+> 🔴 **全仓统一纪律（用户定）**：镜像构建必须在 WSL 侧、每次构建第一步强制 preflight、以仓库为唯一权威、构建后校验产物。
+> **唯一入口 = `bash deploy/build-image.sh`**（内部：preflight-deploy.sh → WSL docker build → 镜像产物校验）。
+> 不再手敲 `docker build`、不再走「路径 B：NAS 本地编译」（已废弃——NAS 构建慢且绕过 preflight，是漂移/更新未应用隐患）。
+> 下方路径 A 的命令仅为背景说明，实际执行一律用脚本。推 NAS 用 `deploy/upgrade-image.sh`（内部再跑一次 preflight）。
+
+### （背景，非入口）路径 A：WSL 桌面机构建 → 推送 NAS
 
 桌面机（i3-12100T）编译比 NAS 的 N3060 快得多，镜像经 SSH 流式传输：
 
@@ -58,16 +63,13 @@ DOCKER_CONFIG=/tmp/docker-config \
 # NAS 侧若已有同名镜像自动改名保留（可回滚）
 ```
 
-### 路径 B：NAS 本地编译（备选）
+### ~~路径 B：NAS 本地编译（备选）~~ —— 已废弃（2026-12-17）
 
-源码已 rsync 到 `/volume2/docker/open-xiaoai-bridge-src`（构建上下文），直接显式构建：
-
-```bash
-/usr/local/bin/docker build -t open-xiaoai-bridge:home /volume2/docker/open-xiaoai-bridge-src
-```
+> 🔴 不再允许 NAS 侧本地构建：慢且绕过 preflight，违反"WSL 侧 + 先 preflight + 仓库权威"纪律。
+> 统一走 WSL 侧 `deploy/build-image.sh`。`/volume2/docker/open-xiaoai-bridge-src` 仅作历史残留，不再作为构建上下文。
 
 > PC 侧 `bridge/deploy/docker-compose.yml` 与群晖部署目录的 compose **同源**——均为 `image: open-xiaoai-bridge:home`（无 build 段）；
-> 构建由显式 `docker build -t open-xiaoai-bridge:home` 完成（路径 A 在 WSL、路径 B 在 NAS），不走 compose build。**群晖部署统一用 `:home` 这个 tag**（A/B 两路径产物同名）。
+> 构建由 `deploy/build-image.sh` 在 WSL 侧完成，不走 compose build。**群晖部署统一用 `:home` 这个 tag**。
 
 - 构建上下文 `.dockerignore` 已排除 `.git`/`.venv`/`target`/`deploy`/`models`，上下文干净。
   ⚠️ **`Cargo.lock` 已不再被排除（ticket 14）**：它随 `native/` 进构建上下文，锁住 git 依赖 commit
