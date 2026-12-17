@@ -10,8 +10,8 @@
 set -e
 cd "$(dirname "$0")"
 
-echo ">>> [0/3] preflight：漂移 + 必填 .env 键检查（仓库为唯一权威）"
-bash ./preflight-deploy.sh
+echo ">>> [0/3] preflight：漂移 + 必填 .env 键检查（镜像新鲜度在重建后复检）"
+PREFLIGHT_SKIP_IMAGE=1 bash ./preflight-deploy.sh
 
 echo ">>> [1/3] 保存本地镜像并传输到群晖..."
 docker save open-xiaoai-bridge:home | ssh -o BatchMode=yes zxsadmin@10.10.10.2 '/usr/local/bin/docker load'
@@ -23,6 +23,9 @@ echo ">>> [2/3] config.py / docker-compose.yml 已同步"
 
 echo ">>> [3/3] 重建容器..."
 ssh -o BatchMode=yes zxsadmin@10.10.10.2 'cd /volume2/docker/open-xiaoai-bridge && /usr/local/bin/docker compose up -d --force-recreate'
+
+echo ">>> [verify] 复检 preflight（镜像新鲜度 vs 仓库 HEAD）..."
+bash ./preflight-deploy.sh
 
 echo ">>> 完成。验证："
 echo "  curl http://10.10.10.2:9092/api/health"

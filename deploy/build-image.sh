@@ -17,8 +17,8 @@ cd "$REPO"
 export DOCKER_CONFIG="${DOCKER_CONFIG:-/tmp/docker-config}"
 IMAGE="open-xiaoai-bridge:home"
 
-echo "=== [0] 强制 preflight（每次构建必检；仓库为唯一权威）==="
-bash "$HERE/preflight-deploy.sh" || { echo "preflight 未通过，禁止构建镜像"; exit 1; }
+echo "=== [0] 强制 preflight（每次构建必检；镜像新鲜度由部署后复检）==="
+PREFLIGHT_SKIP_IMAGE=1 bash "$HERE/preflight-deploy.sh" || { echo "preflight 未通过，禁止构建镜像"; exit 1; }
 
 echo "=== [0b] WSL 侧确认（docker 必须可用；NAS 上跑此脚本会在 preflight 的 batch ssh 阶段暴露）==="
 command -v docker >/dev/null || { echo "docker 不可用：请在 WSL 内运行本脚本"; exit 1; }
