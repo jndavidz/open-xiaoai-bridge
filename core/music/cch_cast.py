@@ -24,7 +24,10 @@ from core.utils.logger import logger
 
 # Songloft managed prepare 轮询上限（与 song_bridge._songloft_resolver 一致 120s）
 _PREPARE_TIMEOUT_S = 120
-_PREPARE_POLL_S = 2
+# 实测 songloft prepare 从 POST 到 ready 约 0.65s（下载整首+逐帧 verify+ffprobe）；
+# 原 2s 固定轮询白等 1.35s，是点播延迟大头。缩到 0.2s：最快 0.6~0.8s 拿到 ready，
+# 轮询本身仅 6 次 HTTP GET（每次 ~1ms），开销可忽略。超时上限不变，健壮性不降。
+_PREPARE_POLL_S = 0.2
 
 # 平台角标 logo（§2.77-53/54，2026-11-24 方标本地化）：播控页专辑图左上角显示平台方标（如酷狗蓝 K）。
 # 2026-11-24 本地化：6 平台方标下载到 NAS cch-bg 目录，经 9092 免鉴权静态路由访问，

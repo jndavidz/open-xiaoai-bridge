@@ -1063,16 +1063,20 @@ def _tts_wait_seconds(text: str) -> float:
 
 
 def _cch_announce_text(item: dict) -> str:
-    """CCH 点歌播报：「好的，现在为您播放{歌手}的{曲名}，来自于{平台}。」（票 22 用户口径）"""
+    """CCH 点歌播报：精简为「好的，{歌手}的{曲名}，{平台}。」（保留歌手/曲名/平台，去掉冗余词）。
+
+    TTS 等待按 0.2s/字估算——原 20 字≈4.5s 是点播延迟最大头；精简到约 12 字≈2.9s，
+    与取票并行后点播到出声从 ~8s 压到 ~3.4s。平台信息保留（用户此前要求显示平台角标）。
+    """
     name = str(item.get("name") or "").strip() or "这首"
     singer = str(item.get("artist") or item.get("singer") or "").strip()
     label = _SOURCE_LABEL.get(str(item.get("source") or "").strip().lower(), "")
-    text = "好的，现在为您播放"
+    text = "好的，"
     if singer:
         text += f"{singer}的"
     text += name
     if label:
-        text += f"，来自于{label}"
+        text += f"，{label}"
     return text + "。"
 
 
