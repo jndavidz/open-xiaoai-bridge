@@ -89,10 +89,12 @@ async def _songloft_client():
 async def resolve_ticket_url(ref: dict, *, session: str, epoch: int, entry: str) -> str:
     """经 Songloft managed prepare 拿票据化绝对 URL。
 
-    ref = {"source":..., "id":..., "extra":...}；返回 base + /media?media_ticket=...。
+    ref = {"source":..., "id":..., "extra":...}；本地曲目为 kind=local + song_id，
+    经同一票据链出票（不转码）。返回 base + /media?media_ticket=...。
     失败抛 ManagedError（由调用方收敛为错误串）。
     """
-    from core.music.model import ManagedError, TrackRef
+    from core.music import local_library
+    from core.music.model import ManagedError
 
     sb = await _songloft_client()
     base = str(sb._songloft_cfg("songloft_base", "") or "").rstrip("/")
@@ -100,10 +102,16 @@ async def resolve_ticket_url(ref: dict, *, session: str, epoch: int, entry: str)
         raise ManagedError("cch_cast: songloft_base not configured")
     import aiohttp
 
+    local = local_library.is_local_ref(ref)
+    if local:
+        local_ref = local_library.local_track_ref(ref)
+        body = {"session": session, "epoch": epoch, "entry": entry,
+                "kind": "local", "song_id": local_ref["song_id"], "ref": local_ref}
+    else:
+        body = {"session": session, "epoch": epoch, "entry": entry, "ref": ref}
     async with aiohttp.ClientSession() as http:
         token = await sb._songloft_token(base, http)
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-        body = {"session": session, "epoch": epoch, "entry": entry, "ref": ref}
         async with http.post(f"{base}/api/v1/managed/prepare", json=body, headers=headers) as resp:
             if resp.status != 202:
                 raise ManagedError(f"cch_cast prepare: http {resp.status}")
@@ -137,8 +145,8 @@ async def resolve_ticket_url(ref: dict, *, session: str, epoch: int, entry: str)
                 # 不冒充 verified（ticket 03 / ADR Decision 5）。
                 validation = str(data.get("validation_status") or "unknown")
                 reason = str(data.get("validation_reason") or "")
-                logger.info(f"[CchCast] ticket ready validation={validation} "
-                            f"reason={reason[:120]}", module="CchCast")
+                logger.info(f"[CchCast] ticket ready kind={'local' if local else 'remote'} "
+                            f"validation={validation} reason={reason[:120]}", module="CchCast")
                 return base + media
             if state == "failed":
                 raise ManagedError(f"cch_cast prepare failed: {data.get('error', '')}")

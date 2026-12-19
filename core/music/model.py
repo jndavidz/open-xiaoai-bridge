@@ -59,11 +59,22 @@ def _norm_extra(extra: dict | None) -> tuple[tuple[str, str], ...]:
 
 @dataclass(frozen=True)
 class TrackRef:
-    """稳定曲目身份：source + id + 影响身份的 extra（如 migu copyrightId）。"""
+    """稳定曲目身份：source + id + 影响身份的 extra（如 migu copyrightId）。
+
+    本地曲目（unified-music-library B-02）统一为 `kind=local + song_id`；
+    remote 身份与 canonical/digest 保持既有形状不变。
+    """
 
     source: str
     id: str
     extra: tuple[tuple[str, str], ...] = ()
+    kind: str = "remote"
+    song_id: str = ""
+
+    def __post_init__(self) -> None:
+        if self.kind != "local" and str(self.source or "").strip().lower() == "local":
+            object.__setattr__(self, "kind", "local")
+            object.__setattr__(self, "song_id", self.song_id or self.id)
 
     @classmethod
     def make(cls, source: str, track_id: str, extra: dict | None = None) -> "TrackRef":
@@ -71,13 +82,40 @@ class TrackRef:
         track_id = str(track_id or "").strip()
         if not source or not track_id:
             raise ManagedError("track_ref requires source and id")
+        extra_dict = extra or {}
+        if (source.lower() == "local"
+                or str(extra_dict.get("kind") or "").strip().lower() == "local"):
+            sid = str(extra_dict.get("song_id") or track_id).strip()
+            return cls.make_local(sid)
         return cls(source=source, id=track_id, extra=_norm_extra(extra))
+
+    @classmethod
+    def make_local(cls, song_id: object) -> "TrackRef":
+        sid = str(song_id or "").strip()
+        if not sid:
+            raise ManagedError("local track_ref requires song_id")
+        return cls(kind="local", source="local", id=sid, extra=(), song_id=sid)
+
+    @property
+    def is_local(self) -> bool:
+        return self.kind == "local" or self.source.strip().lower() == "local"
+
+    @property
+    def local_song_id(self) -> str:
+        return self.song_id or self.id
 
     @property
     def extra_dict(self) -> dict[str, str]:
         return dict(self.extra)
 
     def canonical(self) -> str:
+        if self.is_local:
+            sid = self.local_song_id
+            song_id_value = int(sid) if sid.isdigit() else sid
+            return json.dumps(
+                {"kind": "local", "source": "local", "id": sid, "song_id": song_id_value},
+                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            )
         return json.dumps(
             {"source": self.source, "id": self.id, "extra": self.extra_dict},
             sort_keys=True, separators=(",", ":"), ensure_ascii=False,

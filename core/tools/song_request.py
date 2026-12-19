@@ -316,11 +316,52 @@ async def _songloft_candidates(query: str) -> list[dict]:
     return _dedupe_items(_drop_query_variants(items, query))
 
 
-async def _collect_for_play(song: str, artist: str, args: dict) -> list[dict]:
-    """play 意图 → 分类搜索（Songloft 插件层 /browse/search，与 App 同源）。
+# ---- 本地优先点播（unified-music-library B-01/B-02） ----
+
+def _is_local_item(item: dict | None) -> bool:
+    from core.music import local_library
+
+    return local_library.is_local_item(item or {})
+
+
+def _item_ref(item: dict) -> dict:
+    """bridge item → 托管 prepare/票据 ref（本地曲目 = kind=local + song_id）。"""
+    from core.music import local_library
+
+    if _is_local_item(item):
+        return local_library.local_track_ref(item)
+    return {"source": item.get("source") or "", "id": str(item.get("id") or ""),
+            "extra": item.get("extra") or {}}
+
+
+def _item_meta(item: dict) -> dict:
+    """本地曲目用 item 自带元数据（不发在线请求）。"""
+    from core.music import local_library
+
+    return local_library.local_meta(item)
+
+
+async def _local_first_candidates(song: str, artist: str, *,
+                                  allow_local: bool = True) -> list[dict]:
+    """本地 mp3 检索域优先候选；未命中/不可用返回空，由调用方回落在线搜索。"""
+    if not allow_local:
+        return []
+    from core.music import local_library
+
+    return await local_library.local_first_candidates(song=song, artist=artist)
+
+
+async def _collect_for_play(song: str, artist: str, args: dict, *,
+                            allow_local: bool = True) -> list[dict]:
+    """play 意图 → 本地优先 → 分类搜索（Songloft 插件层 /browse/search，与 App 同源）。
     失败回退旧 /api/search（_managed_collect）——票 24 兜底保留。"""
     from core.music import songloft_api
 
+    if allow_local:
+        local_items = await _local_first_candidates(song, artist)
+        if local_items:
+            # 本地命中即用本地结果，不混在线候选。
+            return local_items
     keywords, stype = songloft_api.search_params_for_intent(song, artist)
     if keywords:
         items = []
@@ -347,30 +388,42 @@ async def _collect_for_play(song: str, artist: str, args: dict) -> list[dict]:
                 if not items:  # 过滤无果 → 回退普通搜索（fail-open）
                     logger.debug("cch classified search filter empty, fallback",
                                  module="SongRequest")
-                    return await _managed_collect(song or keywords, args.get("source"), artist=artist)
+                    extra = {} if allow_local else {"allow_local": False}
+                    return await _managed_collect(song or keywords, args.get("source"),
+                                                  artist=artist, **extra)
                 logger.info(f"cch classified search type={stype} keywords={keywords!r} n={len(items)}",
                             module="SongRequest")
                 return items
         except Exception as exc:  # noqa: BLE001 - 分类搜索失败回退普通搜索
             logger.warning(f"cch classified search failed: {type(exc).__name__}, fallback",
                            module="SongRequest")
-    fallback = await _managed_collect(keywords or song, args.get("source"), artist=artist)
+    extra = {} if allow_local else {"allow_local": False}
+    fallback = await _managed_collect(keywords or song, args.get("source"),
+                                      artist=artist, **extra)
     # 统一过滤（与分类搜索同口径）；过滤全空则保留原结果（fail-open）
     filtered = filter_search_results(fallback, song, artist)
     return filtered or fallback
 
 
 async def _managed_collect(query: str, requested_source, *, artist: str = "",
-                           album: bool = False) -> list[dict]:
+                           album: bool = False, allow_local: bool = True) -> list[dict]:
     """复用既有搜索/专辑候选逻辑，只把「队列归属」换到托管面。
 
-    单曲：**先走 Songloft 聚合搜索**（插件按 酷狗→网易云→QQ→酷我→咪咕→千千 交错合并，
-    歌词/平台字段同源），Songloft 不可用时按同一顺序逐源回落门面；专辑仍走门面专辑端点。
-    显式指定 source 时直接走门面该源（用户的定向意图优先）。
+    单曲：**本地优先**（mp3 正式库 + staging 已完成 mp3，含待入库区）；本地命中
+    即返回本地候选且不混在线。本地未命中再走 Songloft 聚合搜索（插件按
+    酷狗→网易云→QQ→酷我→咪咕→千千 交错合并），Songloft 不可用时按同一顺序逐源
+    回落门面；专辑仍走门面专辑端点。显式指定 source 时直接走门面该源（用户的定向
+    意图优先）。
     """
+    local_song = query
+    if not album and allow_local:
+        local_items = await _local_first_candidates(local_song, artist)
+        if local_items:
+            return local_items
+    online_query = query or (artist if not album else "")
     if not album and requested_source is None:
         try:
-            items = await _songloft_candidates(query)
+            items = await _songloft_candidates(online_query)
             if items:
                 return items
         except Exception as exc:  # noqa: BLE001 - Songloft 不可用即回落门面（票 24 保留兜底）
@@ -383,10 +436,10 @@ async def _managed_collect(query: str, requested_source, *, artist: str = "",
     async with aiohttp.ClientSession() as session:
         for source in sources:
             if album:
-                items = await _album(session, source, query, artist)
+                items = await _album(session, source, online_query, artist)
             else:
                 items = _dedupe_items(
-                    _drop_query_variants(await _search(session, source, query), query)
+                    _drop_query_variants(await _search(session, source, online_query), online_query)
                 )
             if items:
                 return items
@@ -405,16 +458,67 @@ async def _run_managed(action: str, args: dict) -> str:
 
             suppress_reply()
         return result
-    query = str(args.get("query") or "").strip()
-    items = await _managed_collect(
-        query,
-        args.get("source"),
-        artist=str(args.get("artist") or "").strip(),
-        album=(action == "album"),
-    )
+    if action == "album":
+        query = str(args.get("query") or "").strip()
+        items = await _managed_collect(
+            query,
+            args.get("source"),
+            artist=str(args.get("artist") or "").strip(),
+            album=True,
+        )
+    else:
+        song, artist = intent_fields(args)
+        if song and not artist:
+            # 与 CCH 路径同口径：LLM 漏填 artist 时从 ASR 原话兜底。
+            artist = artist_from_utterance(_playback_target_text, song)
+            if artist:
+                logger.info(f"[SongRequest] artist from utterance fallback: {artist!r}",
+                            module="SongRequest")
+        query = song or artist
+        items = await _managed_collect(
+            song,
+            args.get("source"),
+            artist=artist,
+            album=False,
+        )
     if not items:
         return f"没有找到能播放的曲目《{query}》"
-    result = await song_bridge.play_items(items, album=(action == "album"))
+    local_first = _is_local_item(items[0])
+    started = time.monotonic()
+    if local_first:
+        try:
+            result = await song_bridge.play_items(items, album=(action == "album"))
+            failed = result == getattr(
+                song_bridge, "PLAY_ITEMS_ALL_FAILED",
+                "托管队列已建好，但全部候选都起播失败（已停在可见停止）")
+        except Exception as exc:  # noqa: BLE001 - 本地准备失败回落在线搜索
+            logger.warning(f"[SongRequest] local prepare failed: {type(exc).__name__}: {exc}; "
+                           "fallback online", module="SongRequest")
+            failed, result = True, ""
+        if not failed:
+            logger.info(f"[SongRequest] managed local playback started "
+                        f"elapsed_ms={round((time.monotonic() - started) * 1000, 1)} "
+                        f"n={len(items)}", module="SongRequest")
+        else:
+            # 本地文件不可用/准备失败：可见地回落既有在线搜索链路。
+            logger.warning("[SongRequest] local prepare/playback failed; "
+                           "fallback online", module="SongRequest")
+            online_started = time.monotonic()
+            items = await _managed_collect(
+                song,
+                args.get("source"),
+                artist=artist,
+                album=False,
+                allow_local=False,
+            )
+            if not items:
+                return f"没有找到能播放的曲目《{query}》"
+            result = await song_bridge.play_items(items, album=False)
+            logger.info(f"[SongRequest] managed online fallback started "
+                        f"elapsed_ms={round((time.monotonic() - online_started) * 1000, 1)} "
+                        f"n={len(items)}", module="SongRequest")
+    else:
+        result = await song_bridge.play_items(items, album=(action == "album"))
     from core.tools.registry import suppress_reply
 
     suppress_reply()   # 音乐已起播：本轮收尾 TTS 不得顶掉它
@@ -438,7 +542,7 @@ _CCH_PREPARE_BUDGET_S = 8.0
 _cch_state = {"entry": 0, "items": [], "session": _CCH_SESSION}
 
 
-async def _run_cch(action: str, args: dict) -> str:
+async def _run_cch(action: str, args: dict, *, _skip_local: bool = False) -> str:
     from core.music.cch_cast import (
         build_render_data,
         cast,
@@ -484,7 +588,7 @@ async def _run_cch(action: str, args: dict) -> str:
             # 不依赖 NewEpoch）+ prestop 收尾（Control 22 directStop：停播且清 native
             # 残留队列；18 stop 有 isQuitting 永久 true 副作用弃用，facts §2.48③）
             cur = _cch_state.get("items") or []
-            from core.music.playback_session import for_renderer
+            from core.music.playback_session import PlaybackSession, for_renderer
             _sess, _epoch, _ = for_renderer("cch").ticket_identity()
             for i, it in enumerate(cur):
                 entry_id = PlaybackSession.entry_for(it)
@@ -517,13 +621,14 @@ async def _run_cch(action: str, args: dict) -> str:
             from core.music.playback_session import for_renderer
 
             _session = for_renderer("cch")
-            try:
-                await _ensure_host_key()
-                await _session.silence()
-                _session.prepare()
-            except Exception as exc:  # noqa: BLE001 - 早停失败不阻塞后续
-                logger.warning(f"[SongRequest] cch silence failed: {type(exc).__name__}",
-                               module="SongRequest")
+            if not _skip_local:
+                try:
+                    await _ensure_host_key()
+                    await _session.silence()
+                    _session.prepare()
+                except Exception as exc:  # noqa: BLE001 - 早停失败不阻塞后续
+                    logger.warning(f"[SongRequest] cch silence failed: {type(exc).__name__}",
+                                   module="SongRequest")
         raw_id = str(args.get("raw_id") or "").strip()
         if raw_id and action == "play":
             # FAVCLICK 源头真相源（§2.77-57）：native 从点击日志带 rawID+平台，
@@ -579,7 +684,8 @@ async def _run_cch(action: str, args: dict) -> str:
                         f"copyright={item['extra'].get('copyrightId') or ''}",
                         module="SongRequest")
         elif action == "play":
-            items = await _collect_for_play(song, artist, args)
+            items = await _collect_for_play(
+                song, artist, args, allow_local=not _skip_local)
         else:
             items = await _managed_collect(
                 query, args.get("source"),
@@ -606,8 +712,8 @@ async def _run_cch(action: str, args: dict) -> str:
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"[SongRequest] cch note_recent_play err: {type(exc).__name__}",
                            module="SongRequest")
-        ref = {"source": item.get("source") or "", "id": str(item.get("id") or ""),
-               "extra": item.get("extra") or {}}
+        local_first = _is_local_item(item)
+        ref = _item_ref(item)
         entry = str(item.get("id") or "cch-1")
 
         async def _announce_only(it: dict) -> None:
@@ -622,12 +728,14 @@ async def _run_cch(action: str, args: dict) -> str:
                                module="SongRequest")
 
         # 播报与「取元数据/票据/背景图」并行：TTS 是 5s 级，解析是 1–2s，重叠可省时间。
+        # 本地命中时准备极快且可能失败回落在线，等取链成功后再播报，避免播错歌名。
         ann_task = None
-        if action == "play" and _cfg("cch_announce_on_play", True):
+        if action == "play" and not local_first and _cfg("cch_announce_on_play", True):
             ann_task = asyncio.create_task(_announce_only(item))
 
         try:
-            meta = await kwqq_meta(ref["id"], ref.get("source") or "kuwo")
+            meta = (_item_meta(item) if local_first
+                    else await kwqq_meta(ref["id"], ref.get("source") or "kuwo"))
             # 虚化背景图（与播报并行）：公共 seam，与换代链共用
             from core.music.cch_cast import prepare_background
 
@@ -662,8 +770,8 @@ async def _run_cch(action: str, args: dict) -> str:
                     首个候选可传入外层已算的 meta/bg 复用；换曲候选取链成功后再按
                     自身重算 meta/bg，保证 renderData/歌词与最终曲同源。
                     """
-                    _ref = {"source": it.get("source") or "", "id": str(it.get("id") or ""),
-                            "extra": it.get("extra") or {}}
+                    _ref = _item_ref(it)
+                    _is_local = _is_local_item(it)
                     # 票据身份来自 session（F3）：entry 带 source 前缀、epoch 随换代递增。
                     from core.music.playback_session import PlaybackSession, for_renderer
 
@@ -693,12 +801,15 @@ async def _run_cch(action: str, args: dict) -> str:
                         else:
                             logger.warning(
                                 f"[SongRequest] ticket rejected (type={ctype} range={crange} len={clen});"
-                                " fallback direct", module="SongRequest")
+                                f" {'local prepare invalid' if _is_local else 'fallback direct'}",
+                                module="SongRequest")
                     except Exception as exc:  # noqa: BLE001 - 票据链失败降级直链
                         failure_reasons.append(f"ticket({type(exc).__name__}: {exc})"[:160])
-                        logger.warning(f"[SongRequest] ticket chain failed: {type(exc).__name__}; fallback direct",
+                        logger.warning(f"[SongRequest] ticket chain failed: {type(exc).__name__}; "
+                                       f"{'no online fallback for local' if _is_local else 'fallback direct'}",
                                        module="SongRequest")
-                    if not _play_url:
+                    # 本地曲目不回退在线直链解析（不重新走在线 resolve/下载）。
+                    if not _play_url and not _is_local:
                         async with aiohttp.ClientSession() as http:
                             deadline = _loop.time() + _CCH_FALLBACK_BUDGET_S
                             for src in _sources(None):
@@ -721,7 +832,8 @@ async def _run_cch(action: str, args: dict) -> str:
                         return None
                     # 取链成功：换曲候选重算元数据与虚化背景（首个候选复用外层已算值）
                     if _meta is None:
-                        _meta = await kwqq_meta(_ref["id"], _ref.get("source") or "kuwo")
+                        _meta = (_item_meta(it) if _is_local
+                                 else await kwqq_meta(_ref["id"], _ref.get("source") or "kuwo"))
                     if _bg_url is None:
                         from core.music.cch_cast import prepare_background
 
@@ -750,11 +862,18 @@ async def _run_cch(action: str, args: dict) -> str:
                     break
                 if picked is None:
                     detail = ";".join(dict.fromkeys(failure_reasons))[:160] or "no_source"
-                    logger.warning(f"[SongRequest] all candidates failed: {detail}",
-                                   module="SongRequest")
+                    logger.warning(f"[SongRequest] all candidates failed: {detail}"
+                                   f" (local_first={local_first})", module="SongRequest")
+                    if local_first and not _skip_local:
+                        logger.warning("[SongRequest] local-first prepare failed, "
+                                       "fallback online search", module="SongRequest")
+                        return await _run_cch(action, args, _skip_local=True)
                     return (f"CCH 音源暂不可用（kwqq 解析冷却/预览降级；原因: {detail}），"
                             "请稍后再试或换音源")
                 item, (play_url, ref, entry, meta, bg_url) = picked
+                if local_first:
+                    logger.info("[SongRequest] cch local ticket ready "
+                                f"song_id={item.get('id')}", module="SongRequest")
                 if item is not candidates[0]:
                     # 换曲：播报按最终 item 重建（取消旧任务，避免播错歌名）；并把选中曲
                     # 挪到队首，使 cch_history.note(items[0]) / push_queue / _cch_state(entry=0)
@@ -769,6 +888,9 @@ async def _run_cch(action: str, args: dict) -> str:
                     if action == "play" and _cfg("cch_announce_on_play", True):
                         ann_task = asyncio.create_task(_announce_only(item))
                     items = [item] + [it for it in items if it is not item]
+                if (ann_task is None and action == "play"
+                        and _cfg("cch_announce_on_play", True)):
+                    ann_task = asyncio.create_task(_announce_only(item))
                 if ann_task is not None:
                     await ann_task
                 # session 状态机：PREPARING → PLAYING（起播/观测/提交/单次呈现）
@@ -782,11 +904,24 @@ async def _run_cch(action: str, args: dict) -> str:
             else:
                 # 活实例轨：不 prestop（prestop 杀实例 ⇒ cast 死实例无声，§2.49）；
                 # cast_native 已带 renderData+play，无需二次 play。
+                from core.music.playback_session import PlaybackSession, for_renderer
+
                 _session.bump_epoch()
                 _sess, _epoch, _ = _session.ticket_identity()
-                ticket_url = await resolve_ticket_url(
-                    ref, session=_sess, epoch=_epoch,
-                    entry=PlaybackSession.entry_for(item))
+                try:
+                    ticket_url = await resolve_ticket_url(
+                        ref, session=_sess, epoch=_epoch,
+                        entry=PlaybackSession.entry_for(item))
+                except Exception as exc:  # noqa: BLE001 - 本地失败回落在线搜索
+                    if local_first and not _skip_local:
+                        logger.warning(f"[SongRequest] local prepare failed: "
+                                       f"{type(exc).__name__}: {exc}; fallback online",
+                                       module="SongRequest")
+                        return await _run_cch(action, args, _skip_local=True)
+                    raise
+                if (ann_task is None and action == "play"
+                        and _cfg("cch_announce_on_play", True)):
+                    ann_task = asyncio.create_task(_announce_only(item))
                 render_data = build_render_data(ticket_url, item, meta, background_image=bg_url)
                 # CAS 快照必须在 cast_native（含 wait_np_play 8s）之前——
                 # 期间若有新意图 silence 递增 seq，陈旧轨不得提交覆盖新意图。

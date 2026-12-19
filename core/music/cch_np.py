@@ -184,31 +184,63 @@ async def _prepare_cast(idx: int, item: dict, *, fallback_direct: bool = False) 
     （票 06 复现：爱你一万年）。换代链不开此兜底：prepare 失败须显式 advance_failed
     推进到下一曲，不能卡在当前曲重取直链（既有契约，见 test_prepare_exception）。
     """
+    from core.music import local_library
     from core.music.cch_cast import (
         build_render_data, kwqq_meta, prepare_background, resolve_ticket_url,
     )
     from core.tools import song_request as sr
 
-    ref = {"source": item.get("source") or "", "id": str(item.get("id") or ""),
-           "extra": item.get("extra") or {}}
+    local = local_library.is_local_item(item)
+    ref = sr._item_ref(item)
     # 所有取票路径（首次点播/换代/replay）统一换代：同曲重播也需要不同
     # (session,epoch,entry)，否则 Songloft 判 op already active（B1）。
     from core.music.playback_session import PlaybackSession, for_renderer
 
     for_renderer("cch").bump_epoch()
+
+    async def _resolve_online_fallback() -> bool:
+        if not local:
+            return False
+        logger.warning("[CchNp] local prepare failed; fallback online search",
+                       module="CchNp")
+        items = await sr._collect_for_play(
+            str(item.get("name") or ""),
+            str(item.get("artist") or item.get("singer") or ""),
+            {}, allow_local=False)
+        if not items:
+            return False
+        item.clear()
+        item.update(items[0])
+        return True
+
     try:
         play_url = await resolve_ticket_url(
             ref, session=sr_session(), epoch=sr_epoch(),
             entry=PlaybackSession.entry_for(item))
     except Exception as exc:  # noqa: BLE001
-        if not fallback_direct:
-            raise  # 换代链保留原失败语义（advance_failed）
-        logger.warning(f"[CchNp] ticket chain failed ({type(exc).__name__}); fallback direct",
-                       module="CchNp")
-        play_url = await _pick_direct_url(item)
-        if not play_url:
-            raise  # 无可用直链 → replay_failed（不吞错）
-    meta = await kwqq_meta(ref["id"], ref.get("source") or "kuwo")
+        if await _resolve_online_fallback():
+            local = False
+            ref = sr._item_ref(item)
+            try:
+                play_url = await resolve_ticket_url(
+                    ref, session=sr_session(), epoch=sr_epoch(),
+                    entry=PlaybackSession.entry_for(item))
+            except Exception:
+                if not fallback_direct:
+                    raise
+                play_url = await _pick_direct_url(item)
+                if not play_url:
+                    raise
+        elif not fallback_direct or local:
+            raise  # 换代链保留原失败语义；本地曲目无可用在线结果时不退回直链
+        else:
+            logger.warning(f"[CchNp] ticket chain failed ({type(exc).__name__}); fallback direct",
+                           module="CchNp")
+            play_url = await _pick_direct_url(item)
+            if not play_url:
+                raise  # 无可用直链 → replay_failed（不吞错）
+    meta = (local_library.local_meta(item) if local
+            else await kwqq_meta(ref["id"], ref.get("source") or "kuwo"))
     # 换代也要重算虚化背景（2026-11-26 用户报「切歌后全屏背景没虚化」）：
     # 点播链原本有 bg_cache.ensure，换代链缺 ⇒ build_render_data 回落清晰封面。
     bg_url = await prepare_background(str(meta.get("cover") or item.get("cover") or ""))

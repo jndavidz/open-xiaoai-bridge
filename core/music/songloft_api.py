@@ -145,6 +145,35 @@ def pick_lrc(payload: dict) -> str:
     return lrc_from_lxlyric((payload or {}).get("lxlyric") or "")
 
 
+async def local_search(*, artist: str = "", title: str = "", keyword: str = "",
+                       tier: str = "", state: str = "", limit: int = 200,
+                       http: aiohttp.ClientSession) -> list[dict]:
+    """统一音乐库本地检索契约（bridge 本地优先）。
+
+    GET /api/v1/library/local-search?artist=&title=&keyword=&tier=&state=&limit=
+    返回 items 原样（bridge 侧按 tier/规范化意图二次精确过滤）。失败抛 SongloftError。
+    """
+    params: dict[str, str] = {}
+    if str(artist or "").strip():
+        params["artist"] = str(artist).strip()
+    if str(title or "").strip():
+        params["title"] = str(title).strip()
+    if str(keyword or "").strip():
+        params["keyword"] = str(keyword).strip()
+    if str(tier or "").strip():
+        params["tier"] = str(tier).strip()
+    if str(state or "").strip():
+        params["state"] = str(state).strip()
+    if int(limit or 0) > 0:
+        params["limit"] = str(int(limit))
+    data = await _request(http, "GET", "/api/v1/library/local-search", params=params,
+                          timeout=aiohttp.ClientTimeout(total=3))
+    items = data.get("items")
+    if not isinstance(items, list):
+        return []
+    return [i for i in items if isinstance(i, dict)]
+
+
 async def search(keyword: str, page: int = 1, page_size: int = 15,
                  *, http: aiohttp.ClientSession) -> list[dict]:
     """聚合搜索（插件按 SEARCH_SOURCE_ORDER 交错合并）。失败抛 SongloftError。"""

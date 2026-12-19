@@ -70,6 +70,9 @@ async def _default_resolver(entry):
     """按 TrackRef 解析当前曲直链（复用 song_request 的两跳逻辑与源白名单）。"""
     import aiohttp
 
+    if entry.ref.is_local:
+        # 本地曲目统一走 Songloft managed prepare local 出票，绝不走在线解析/下载。
+        return await _songloft_resolver(entry)
     item = {"id": entry.ref.id, "source": entry.ref.source,
             "extra": entry.ref.extra_dict}
     async with aiohttp.ClientSession() as session:
@@ -77,6 +80,9 @@ async def _default_resolver(entry):
     if not url:
         raise ManagedError("no playable url for the current entry")
     return url
+
+
+PLAY_ITEMS_ALL_FAILED = "托管队列已建好，但全部候选都起播失败（已停在可见停止）"
 
 
 async def play_items(items: list[dict], *, start_index: int = 0, album: bool = False) -> str:
@@ -118,7 +124,7 @@ async def _play_items_locked(items: list[dict], *, start_index: int = 0,
         return f"托管队列已接管（{len(items)} 首）"
     # 全部候选都起播失败：start_current 已把会话落成可见停止
     # （stopped + stop_reason=advance_failed），不再启动 tick，也不假装成功。
-    return "托管队列已建好，但全部候选都起播失败（已停在可见停止）"
+    return PLAY_ITEMS_ALL_FAILED
 
 
 async def command(kind: str, **payload) -> str:
@@ -381,8 +387,11 @@ def invalidate_songloft_token() -> None:
 async def _songloft_resolver(entry):
     """经 Songloft 托管准备链解析当前曲，返回票据化媒体绝对 URL。"""
     import asyncio
+    import time
 
     import aiohttp
+
+    from core.music import local_library
 
     base = str(_songloft_cfg("songloft_base", "") or "").rstrip("/")
     if not base:
@@ -391,14 +400,25 @@ async def _songloft_resolver(entry):
     session_id = "bridge-lx06"     # 桥接域固定会话；entry_id 区分出现
     epoch = 1                      # Songloft 侧换代由其自身代次管理
     entry_id = entry.entry_id
+    started = time.monotonic()
+
+    if entry.ref.is_local:
+        # 本地曲目：kind=local + song_id（跳过 resolve/download，直出合规 mp3 票据）。
+        local_ref = local_library.local_track_ref(
+            {"kind": "local", "song_id": entry.ref.local_song_id})
+        ref_payload = local_ref
+        local_fields = {"kind": "local", "song_id": local_ref["song_id"]}
+    else:
+        ref_payload = {"source": entry.ref.source, "id": entry.ref.id,
+                       "extra": entry.ref.extra_dict}
+        local_fields = {}
 
     async with aiohttp.ClientSession() as http:
         token = await _songloft_token(base, http)
         headers["Authorization"] = f"Bearer {token}"
 
         body = {"session": session_id, "epoch": epoch, "entry": entry_id,
-                "ref": {"source": entry.ref.source, "id": entry.ref.id,
-                        "extra": entry.ref.extra_dict}}
+                "ref": ref_payload, **local_fields}
         async with http.post(f"{base}/api/v1/managed/prepare",
                              json=body, headers=headers) as resp:
             if resp.status != 202:
@@ -424,6 +444,13 @@ async def _songloft_resolver(entry):
                     duration = float(data.get("duration_s") or 0.0)
                 except (TypeError, ValueError):
                     duration = 0.0
+                from core.utils.logger import logger
+
+                logger.info(
+                    f"[SongBridge] songloft prepare ready kind="
+                    f"{'local' if entry.ref.is_local else 'remote'} "
+                    f"elapsed_ms={round((time.monotonic() - started) * 1000, 1)}",
+                    module="SongBridge")
                 return base + media, duration
             if state == "failed":
                 raise ManagedError(f"songloft prepare failed: {data.get('error')}")
