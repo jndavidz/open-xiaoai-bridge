@@ -249,10 +249,11 @@ APP_CONFIG = {
     # 两个 App 自带 HTTP 远程输入：B站 9529 /input/send(message=)、小红书 9527 /(value=)，
     # 实测中文直接搜索生效；不碰原厂语音栈、不改 APK。
     "thirdparty_search": {
-        "enabled": False,
-        # 控制类命令（打开/关闭 App、暂停/继续、上/下一个、收藏/关注）总开关；
-        # 真机已验证 BT 媒体键、XT 点击暂停，默认关，端到端验收后打开。
-        "controls_enabled": False,
+        # 2026-12-19：真机端到端验收通过，默认开；upgrade-image.sh 以仓库为权威同步
+        # config.py，若改回 false 会静默关掉这条语音链，回退时才改 false。
+        "enabled": True,
+        # 控制类命令（暂停/继续、上/下一个、收藏/关注）总开关；已真机验证。
+        "controls_enabled": True,
         # 确认播报：默认关，避免 TTS 抢走第三方 App 的音频焦点。
         "ack_enabled": False,
         # 2026-12-19：原厂「返回/退出」在第三方 App 播放页实测生效（回上一页 / 回
