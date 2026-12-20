@@ -47,6 +47,10 @@ services:
       # Songloft 管理口令（CCH 投送走 prepare 票据链）；值与 songloft/.env 同源，不入库。
       # 修复：此前 .env 有值但 compose 未注入 → 容器内为空 → cch_cast 报 SONGLOFT_PASSWORD not configured。
       - SONGLOFT_PASSWORD=${SONGLOFT_PASSWORD:-}
+      # music-control 凭据（B-05 托管面）：JSON grant，值与 songloft 容器 BRIDGE_MUSIC_TOKEN
+      # 对应（权威区 nas/open-xiaoai/bridge-music.token），供 BFF handoff 调 /api/music/*。
+      # 未注入时托管面路由仍注册但全部请求 503 失败关闭；不入库，值只在 NAS .env。
+      - MANAGED_TOKENS=${MANAGED_TOKENS:-}
     volumes:
       - ./config.py:/app/config.py        # 热重载：改完约 1 秒生效
       - ./models:/app/core/models         # VAD + KWS 模型（xiaoai_asr 模式不需要 ASR 大模型）
