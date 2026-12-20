@@ -244,6 +244,63 @@ APP_CONFIG = {
         # 约 0.3s 的「收到」提示音（§1.5，2026-10-30 裁决）；关掉改 false 即可。
         "ack_sound": True,
     },
+    # 语音搜索 B站/小红书（2026-12-17）：前缀式口令 → App 原生远程输入端点。
+    # 默认关；真机端到端只执行一次验证通过后改 true（热加载生效）。
+    # 两个 App 自带 HTTP 远程输入：B站 9529 /input/send(message=)、小红书 9527 /(value=)，
+    # 实测中文直接搜索生效；不碰原厂语音栈、不改 APK。
+    "thirdparty_search": {
+        "enabled": False,
+        # 控制类命令（打开/关闭 App、暂停/继续、上/下一个、收藏/关注）总开关；
+        # 真机已验证 BT 媒体键、XT 点击暂停，默认关，端到端验收后打开。
+        "controls_enabled": False,
+        # 确认播报：默认关，避免 TTS 抢走第三方 App 的音频焦点。
+        "ack_enabled": False,
+        # 2026-12-19：原厂「返回/退出」在第三方 App 播放页实测生效（回上一页 / 回
+        # Launcher），交还原厂避免双执行。设 false 回滚到 bridge 自己的 back/close 实现。
+        "delegate_native_navigation": True,
+        "apps": {
+            "b站": {
+                "search_url": "http://10.10.10.25:9529/input/send",
+                "search_field": "message",
+                "launch_pkg": "com.chinasoul.bt",
+                "launch_activity": ".LauncherPink",
+                # 0.9.45 起 9529 RemoteInputServer 只在搜索页打开时才监听
+                # （0.9.42 是进程活着就在），必须先点侧栏放大镜再 POST。
+                "search_icon": [25, 370],
+                # 搜索结果页「视频」tab 与首条可播卡片中心（真机 2026-12-17 标定）
+                "video_tab": [172, 51],
+                "first_result": [174, 205],
+                "player_activities": ["VideoDetailActivity", "NativePlayerActivity"],
+                # 控制（2026-12-17 真机验证）：媒体键 85 暂停/继续、126/127 切上/下个视频均生效
+                "media_keys": True,
+                # 详情页（VideoDetailActivity）的媒体键无效，点封面播放键才起播（真机标定）
+                "detail_play_button": [175, 100],
+                # 侧栏 y=126 = 关注/收藏入口；其内 tab：关注列表(112,24)/收藏夹(356,24)
+                "sidebar_favorites": [25, 126],
+                "favorites_tab": [356, 24],
+                "following_tab": [112, 24],
+            },
+            "小红书": {
+                "search_url": "http://10.10.10.25:9527/",
+                "search_field": "value",
+                "launch_pkg": "com.chinasoul.xt",
+                "launch_activity": ".NativeMainActivity",
+                # 9527 远程输入服务只在搜索页打开时监听（真机实测）
+                "search_icon": [25, 126],
+                "video_tab": [714, 22],
+                "first_result": [170, 225],
+                "player_activities": ["NoteDetailActivity", "NativePlayerActivity"],
+                # 控制（2026-12-17 真机验证）：媒体键无效；点视频中心 (330,300) 暂停/继续；
+                # 详情页无上/下一条，next/prev 明确播报不支持。
+                "media_keys": False,
+                "player_toggle": [330, 300],
+                # 侧栏 y=177 = 账号页；收藏 tab (181,159)；关注仅有计数、无可点列表
+                "sidebar_favorites": [25, 177],
+                "favorites_tab": [181, 159],
+                "following_tab": None,
+            },
+        },
+    },
     "song_request": {
         # 语音点歌（kw-qq-music-api，票 01）：搜歌 + 320k 直链经 LX06 播放。
         # enabled=True：V1 真机验收通过（2026-10-27），与现网一致；回退改 false。

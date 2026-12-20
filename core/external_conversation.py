@@ -454,6 +454,67 @@ class ExternalConversationController:
                     await run_steps(speaker, direct_table[steps_key])
                 return "exit"
 
+        # 第三方视频 App 语音命令（2026-12-17）：带 App 名的口令（「搜B站 XXX」、
+        # 「B站暂停」「打开小红书收藏」等）走 App 自带 HTTP 端点 + 设备原语，不进 LLM。
+        # 仅外部轮生效，双执行靠口令规避（facts §2.7：选精灵不懂、bridge 才懂的词）。
+        if self._external_request is not None:
+            from core.commands.thirdparty_search import (
+                parse_back_command, parse_control_command, parse_search_command,
+            )
+            from core.utils.config_loader import ensure_config_module_loaded
+
+            config_mod = ensure_config_module_loaded()
+            tp_cfg = (
+                (getattr(config_mod, "APP_CONFIG", {}) or {}).get("thirdparty_search", {})
+                if config_mod else {}
+            )
+            if tp_cfg.get("enabled"):
+                # 原厂「返回/退出」实测在第三方 App 播放页也生效（回上一页 / 回 Launcher），
+                # 交还原厂避免双执行；设 false 可回滚到 bridge 自己的实现。
+                delegate_native = tp_cfg.get("delegate_native_navigation", True)
+                hit = parse_search_command(text)
+                if hit:
+                    app_key, keyword = hit
+                    turn_trace.abandon_turn()
+                    logger.info(
+                        f"[ExternalText] thirdparty search hit: app={app_key} len={len(keyword)}",
+                        module=self.LOG_MODULE,
+                    )
+                    from core.music.thirdparty_ui import run_search_and_play
+                    await run_search_and_play(app_key, keyword, tp_cfg)
+                    return "exit_keep_audio"
+
+                hit2 = parse_control_command(text)
+                if hit2:
+                    app_key, action = hit2
+                    if action == "close" and delegate_native:
+                        # 带 App 名的「退出」也含原厂词，原厂同样会回 Launcher；
+                        # 我们的 close 是 force-stop，语义不同且双执行，故交还原厂。
+                        turn_trace.abandon_turn()
+                        logger.info("[ExternalText] thirdparty close delegated to native",
+                                    module=self.LOG_MODULE)
+                        return "exit_keep_audio"
+                    turn_trace.abandon_turn()
+                    logger.info(
+                        f"[ExternalText] thirdparty control hit: app={app_key} action={action}",
+                        module=self.LOG_MODULE,
+                    )
+                    from core.music.thirdparty_ui import run_app_action
+                    await run_app_action(app_key, action, tp_cfg)
+                    return "exit_keep_audio"
+
+                # 不带 App 名的「返回」：原厂实测在第三方 App 播放页也生效 ⇒ 交还原厂
+                if parse_back_command(text):
+                    turn_trace.abandon_turn()
+                    if delegate_native:
+                        logger.info("[ExternalText] thirdparty back delegated to native",
+                                    module=self.LOG_MODULE)
+                        return "exit_keep_audio"
+                    logger.info("[ExternalText] thirdparty back hit", module=self.LOG_MODULE)
+                    from core.music.thirdparty_ui import send_back
+                    await send_back()
+                    return "exit_keep_audio"
+
         # C/B 级写操作应答拦截（P3 票 04）：在 exit 关键词之前——「取消」
         # 也是合法应答，不能先被退出关键词截胡。
         confirm_reply = await self._try_handle_confirmation(text)
