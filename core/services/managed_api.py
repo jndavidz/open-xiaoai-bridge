@@ -42,13 +42,33 @@ def _json(data, status: int = 200) -> web.Response:
 
 
 class ManagedAPI:
-    def __init__(self, service: ManagedService, auth: MusicAuth,
-                 *, cors_origins: tuple[str, ...] = ()) -> None:
+    def __init__(self, service: ManagedService | None, auth: MusicAuth,
+                 *, cors_origins: tuple[str, ...] = (),
+                 service_provider=None) -> None:
+        # service 可为 None：此时必须给 service_provider，依赖延迟到请求时解析。
+        # 路由无条件注册、失败关闭——依赖不可用返回 503，而不再是 404（见
+        # APIServer._setup_managed_routes 与 B-05「始终注册、失败关闭」）。
         self.service = service
+        self._service_provider = service_provider
         self.auth = auth
         self.cors_origins = tuple(o for o in cors_origins if o)
         self._device_executor = None
         self._device_tasks: set = set()
+
+    def resolve_service(self) -> ManagedService | None:
+        """请求时解析依赖：首次调用 provider 建 runtime，失败返回 None（由 handler 转 503）。
+
+        build_runtime 内部有 get_runtime 缓存，成功一次后复用；启动瞬时的 DB 锁
+        释放后，下一次请求即可自愈——不需要重启 bridge。
+        """
+        if self.service is None and self._service_provider is not None:
+            from core.utils.logger import logger
+
+            try:
+                self.service = self._service_provider()
+            except Exception as exc:  # noqa: BLE001 - 依赖不可用必须收敛为 503
+                logger.warning(f"[ManagedAPI] service unavailable: {type(exc).__name__}: {exc}")
+        return self.service
 
     def set_device_executor(self, fn) -> None:
         """设备执行侧（B-08）：命令先落回执，设备动作异步执行并回收 observed/failed。
@@ -103,11 +123,17 @@ class ManagedAPI:
 
     # ---- 会话 ----
 
+    def _service_or_503(self) -> ManagedService | None:
+        return self.resolve_service()
+
     async def create_session(self, request: web.Request) -> web.Response:
         body = await _body(request)
         target = str(body.get("target") or "")
         grant = self._authorize(request, target, "command")
-        snapshot = self.service.open_session(
+        service = self._service_or_503()
+        if service is None:
+            return _reject(503, "managed playback unavailable", code="service_unavailable")
+        snapshot = service.open_session(
             target=target,
             transport=str(body.get("transport") or "dlna"),
             player_backend=str(body.get("player_backend") or "mediaplayer"),
@@ -121,6 +147,9 @@ class ManagedAPI:
         body = await _body(request)
         target = str(body.get("target") or "")
         grant = self._authorize(request, target, "command")
+        service = self._service_or_503()
+        if service is None:
+            return _reject(503, "managed playback unavailable", code="service_unavailable")
         ref = (body.get("ref") or {})
         try:
             track_ref = TrackRef.make(
@@ -128,7 +157,7 @@ class ManagedAPI:
                 str(ref.get("id") or ""),
                 ref.get("extra") or {},
             )
-            entry = self.service.queue_add(
+            entry = service.queue_add(
                 request.match_info["sid"],
                 track_ref,
                 quality=str(body.get("quality") or "320k"),
@@ -145,8 +174,11 @@ class ManagedAPI:
     async def get_session(self, request: web.Request) -> web.Response:
         target = str(request.query.get("target") or "")
         grant = self._authorize(request, target, "read")
+        service = self._service_or_503()
+        if service is None:
+            return _reject(503, "managed playback unavailable", code="service_unavailable")
         try:
-            snapshot = self.service.snapshot(request.match_info["sid"])
+            snapshot = service.snapshot(request.match_info["sid"])
             self._check_session_target(grant, snapshot, target)
             return _json({"code": 200, "data": snapshot})
         except ManagedError:
@@ -158,8 +190,11 @@ class ManagedAPI:
         body = await _body(request)
         target = str(body.get("target") or "")
         grant = self._authorize(request, target, "command")
+        service = self._service_or_503()
+        if service is None:
+            return _reject(503, "managed playback unavailable", code="service_unavailable")
         try:
-            receipt = self.service.command(
+            receipt = service.command(
                 request.match_info["sid"],
                 kind=str(body.get("kind") or ""),
                 payload=body.get("payload") or {},
@@ -208,8 +243,11 @@ class ManagedAPI:
         sid = request.match_info["sid"]
         target = str(request.query.get("target") or "")
         grant = self._authorize(request, target, "stream")
+        service = self._service_or_503()
+        if service is None:
+            return _reject(503, "managed playback unavailable", code="service_unavailable")
         try:
-            snapshot = self.service.snapshot(sid)
+            snapshot = service.snapshot(sid)
             self._check_session_target(grant, snapshot, target)
         except ManagedError:
             return _reject(404, "unknown session")
@@ -227,12 +265,12 @@ class ManagedAPI:
             }
         )
         await response.prepare(request)
-        subscription = self.service.bus.subscribe(sid)
+        subscription = service.bus.subscribe(sid)
         try:
-            events, gap = self.service.bus.replay(sid, after)
+            events, gap = service.bus.replay(sid, after)
             sent_seq = after
             if gap:
-                sent_seq = self.service.store.last_event_seq(sid)
+                sent_seq = service.store.last_event_seq(sid)
                 await _send_reset(response, snapshot, sent_seq)
             else:
                 for event in events:
@@ -244,8 +282,8 @@ class ManagedAPI:
                     await response.write(b": ping\n\n")
                     continue
                 if event.get("kind") == "reset":
-                    sent_seq = self.service.store.last_event_seq(sid)
-                    await _send_reset(response, self.service.snapshot(sid), sent_seq)
+                    sent_seq = service.store.last_event_seq(sid)
+                    await _send_reset(response, service.snapshot(sid), sent_seq)
                     continue
                 seq = int(event.get("seq") or 0)
                 if seq and seq <= sent_seq:
@@ -255,7 +293,7 @@ class ManagedAPI:
         except (ConnectionResetError, ConnectionError):
             pass
         finally:
-            self.service.bus.unsubscribe(subscription)
+            service.bus.unsubscribe(subscription)
         return response
 
 

@@ -597,8 +597,11 @@ class APIServer:
     def _setup_managed_routes(self) -> None:
         """托管播放 API/SSE（B-05）：始终注册、失败关闭。
 
-        未配置 `MANAGED_TOKENS` 时所有 /api/music/* 返回 503，既有端点不受影响；
-        初始化失败（例如磁盘不可写）只告警，不阻断语音主链路。
+        路由无条件注册：鉴权中间件（未配置 MANAGED_TOKENS ⇒ 503、缺凭据 ⇒ 401）
+        也随注册生效，与业务 token 分离。runtime/service 依赖延迟到请求时解析——
+        启动瞬间若撞 DB 锁（build_runtime 的 restore 写库），不能再让整个托管面
+        退化成 404：依赖就绪前请求返回 503，DB 锁释放后下一次请求自愈（B-05
+        「始终注册、失败关闭」）。初始化异常只告警，不阻断语音主链路。
         """
 
         try:
@@ -613,19 +616,20 @@ class APIServer:
                 for origin in os.environ.get("MANAGED_CORS_ORIGINS", "").split(",")
                 if origin.strip()
             )
-            # 与语音路径共用同一 runtime/store：HTTP 命令与「继续播放」等语音命令
-            # 必须作用在同一条托管队列上，不能各持一份状态。
-            runtime = song_bridge.build_runtime()
+            # service 延迟解析：与语音路径共用同一 runtime/store（build_runtime 内
+            # get_runtime 缓存），HTTP 命令与「继续播放」等语音命令仍作用在同一条
+            # 托管队列上，不会各持一份状态。
             self.managed_api = ManagedAPI(
-                runtime.service,
+                None,
                 MusicAuth(os.environ.get("MANAGED_TOKENS", "")),
                 cors_origins=cors,
+                service_provider=lambda: song_bridge.build_runtime().service,
             )
             self.managed_api.set_device_executor(song_bridge.apply_command)
             self.managed_api.register(self.app)
         except Exception as exc:  # noqa: BLE001 - 托管面失败不得拖垮 bridge
             self.managed_api = None
-            logger.warning(f"[APIServer] managed playback API unavailable: {exc}")
+            logger.warning(f"[APIServer] managed playback API registration failed: {exc}")
 
     def _create_background_task(
         self,
