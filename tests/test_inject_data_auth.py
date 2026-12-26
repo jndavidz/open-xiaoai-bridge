@@ -51,6 +51,7 @@ def _load_api_server_module():
         "core.services.admin_api",
         "core.services.auth",
         "core.services.tts.doubao",
+        "core.services.speaker",
         "core.utils.config",
         "core.utils.logger",
     ]
@@ -116,6 +117,7 @@ def _load_api_server_module():
     auth_mod.configured_tokens = lambda *a, **k: None
 
     sys.modules["core.services.tts.doubao"].DoubaoTTS = type("DoubaoTTS", (), {})
+    sys.modules["core.services.speaker"].AnnounceRejected = type("AnnounceRejected", (RuntimeError,), {})
 
     cfg = sys.modules["core.utils.config"]
 

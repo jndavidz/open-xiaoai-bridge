@@ -179,9 +179,9 @@ config.py 只认 script 名，HA 侧改实现不影响语音层。
   返回 503 + `code=inject_disabled`；主对话路径完全不受影响。
 - **开启**：`INJECT_ENABLE=1` 或 `config.py` 的 `inject.enabled=true`（需重启）。
   开窗 = 闸门 + 中继 + 唤醒，三者同开同关；唤醒失败会整窗回滚。
-- **hook/消费端**：`ws: scripts/pc-inject/README.md`；原理见
-  `ws: docs/plan/firmware-asr-injection-feasibility.md` §6/§7。
-- **回滚**：关闭开关并重启容器；卸载 hook 后确认原生唤醒与 bridge 均恢复。
+- **hook/消费端**：`ws: scripts/pc-inject/README.md`（`speaker_switch.py` 预检/幂等/看门狗）；生产客户端 `ws: scripts/asr-inject/lx06_inject_client.py`；原理见 `ws: docs/plan/firmware-asr-injection-feasibility.md` §6/§7。
+- **中继行为（ticket 01 修复）**：每窗独立队列（关窗清残留）、下游 hook TCP 跨窗保持（不再 5s 重连空洞）、旧连接替换取消旧 handler、单会话互斥（重复开窗 409 `inject_window_active`）、空终态 `is_final=true` 透传；`GET /api/inject/relay` 观测会话级 `up/down/dropped/accounted/downstream_connected`；可选 `INJECT_MIN_INTERVAL_S` 服务端最小开窗间隔（429 `inject_rate_limited`，默认 0=关闭）。
+- **回滚**：关闭开关并重启容器；`SPEAKER_KEY=... ws: scripts/pc-inject/speaker_switch.py off` 卸载 hook 后确认原生唤醒与 bridge 均恢复；真机验收 no-go 结论与证据见 `ws: docs/devices/lx06/voice-input-production.md`。
 - **播放事件面**：`event_plane.source` 默认 `context`，`shadow_sources=["client"]`
   做影子比对；native 源默认关闭（运行时镜像无 openssh-client，`native_cmd` 留空）。
   容器内验证 `_gate_kws` 落点齐全（`_run_steps` / `api/play/{text,url,file}`）、`/api/audio_input` 恢复接口正常。

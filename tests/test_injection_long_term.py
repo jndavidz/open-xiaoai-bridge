@@ -132,6 +132,7 @@ def _load_api_server_module(enabled=False, speaker=None):
         "core.services.admin_api",
         "core.services.auth",
         "core.services.tts.doubao",
+        "core.services.speaker",
         "core.utils.config",
         "core.utils.logger",
     ]
@@ -183,6 +184,7 @@ def _load_api_server_module(enabled=False, speaker=None):
     auth_mod.configured_tokens = lambda *a, **k: _Tokens()
 
     sys.modules["core.services.tts.doubao"].DoubaoTTS = type("DoubaoTTS", (), {})
+    sys.modules["core.services.speaker"].AnnounceRejected = type("AnnounceRejected", (RuntimeError,), {})
 
     FakeConfigManager.enabled = bool(enabled)
     sys.modules["core.utils.config"].ConfigManager = FakeConfigManager
@@ -410,6 +412,18 @@ class EnabledWindowTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.runtime.events.injection_gate_active())
         self.assertFalse(self.server.inject_relay.active)
 
+    async def test_second_open_while_active_is_409(self):
+        resp = await self.server.handle_inject(FakeRequest({"on": True}))
+        self.assertEqual(resp.status, 200)
+        resp2 = await self.server.handle_inject(FakeRequest({"on": True}))
+        self.assertEqual(resp2.status, 409)
+        body = _json(resp2)
+        self.assertFalse(body["success"])
+        self.assertEqual(body["code"], "inject_window_active")
+        self.assertGreater(body["remaining"], 0)
+        self.assertTrue(self.server.inject_relay.active)
+        await self.server.handle_inject(FakeRequest({"on": False}))
+
     async def test_close_is_idempotent(self):
         for _ in range(3):
             resp = await self.server.handle_inject(FakeRequest({"on": False}))
@@ -435,6 +449,24 @@ class EnabledWindowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status, 200)
         self.assertEqual(self.runtime.events.last_duration, FakeEventManager.INJECTION_GATE_TTL)
         await self.server.handle_inject(FakeRequest({"on": False}))
+
+    async def test_server_min_open_interval_429(self):
+        old = os.environ.get("INJECT_MIN_INTERVAL_S")
+        os.environ["INJECT_MIN_INTERVAL_S"] = "30"
+        try:
+            resp = await self.server.handle_inject(FakeRequest({"on": True}))
+            self.assertEqual(resp.status, 200)
+            await self.server.handle_inject(FakeRequest({"on": False}))
+            resp2 = await self.server.handle_inject(FakeRequest({"on": True}))
+            self.assertEqual(resp2.status, 429)
+            body = _json(resp2)
+            self.assertEqual(body["code"], "inject_rate_limited")
+            self.assertGreater(body["retry_after_s"], 0)
+        finally:
+            if old is None:
+                os.environ.pop("INJECT_MIN_INTERVAL_S", None)
+            else:
+                os.environ["INJECT_MIN_INTERVAL_S"] = old
 
     async def test_health_reports_gate_and_relay_without_text(self):
         await self.server.handle_inject(FakeRequest({"on": True}))
@@ -605,6 +637,7 @@ def _swap_in_real_event_manager(api_mod):
         "core.utils.logger",
         "core.services.protocols.typing",
         "core.services.api_server",
+        "core.services.speaker",
     ]
     saved = {n: sys.modules.get(n) for n in names}
     for name in names:
@@ -625,6 +658,7 @@ def _swap_in_real_event_manager(api_mod):
         instance=lambda: None
     )
     sys.modules["core.services.protocols.typing"].AbortReason = object
+    sys.modules["core.services.speaker"].AnnounceRejected = type("AnnounceRejected", (RuntimeError,), {})
     # 真实 EventManager 的 TTL 钩子 `from core.services.api_server import get_relay`
     sys.modules["core.services.api_server"] = api_mod
 

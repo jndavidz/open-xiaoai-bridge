@@ -58,6 +58,17 @@ def get_relay():
     return _relay_singleton
 
 
+class _DownstreamConn:
+    """一条下游 hook TCP 连接的状态（替换/关闭时用于取消旧 handler）。"""
+
+    __slots__ = ("writer", "task", "closing")
+
+    def __init__(self, writer, task=None):
+        self.writer = writer
+        self.task = task
+        self.closing = False
+
+
 class InjectRelay:
     """注入流式中继（数据面 rendezvous）。
 
@@ -86,21 +97,28 @@ class InjectRelay:
 
     # 文本回放缓冲上限（条）。一条 ASR 文本通常 ≤ 数百字节，200 条 ≈ 数十 KB。
     MAX_TEXT_LOG = 200
+    SESSION_QUEUE_MAX = 256
 
     def __init__(self, enabled: bool = True):
         # 模块总开关（ticket 07）：关闭时本对象仍存在（便于健康接口报告
         # enabled=false），但**不启动下游 :9093**，所有数据面端点 fail closed。
         self.enabled: bool = bool(enabled)
-        self.chunks: asyncio.Queue = asyncio.Queue(maxsize=256)
+        # 当前会话队列（兼容旧属性名 `chunks`）；每窗新建队列实现会话隔离。
+        self.chunks: asyncio.Queue = asyncio.Queue(maxsize=self.SESSION_QUEUE_MAX)
         self.active: bool = False
         self.downstream_writer: asyncio.StreamWriter | None = None
         # 数据面鉴权（ticket 12）：start() 时判定；None = 尚未判定/未启动
         self.data_auth: InjectDataAuth | None = None
         self._downstream_task: asyncio.Task | None = None
         # 存活的连接处理器（client_connected 任务）。py3.12 的 Server.wait_closed()
-        # 会等全部 handler 退出，而 handler 会一直挂在 chunks.get() 上
-        # ⇒ stop() 必须显式取消它们，否则永不返回。
+        # 会等全部 handler 退出；stop() 必须显式取消它们。
         self._conn_tasks: set[asyncio.Task] = set()
+        self._conn_state: _DownstreamConn | None = None
+        self._downstream_connected: bool = False
+        # 会话状态（严格单会话互斥 + 每窗隔离队列/字节账）
+        self._current_session: dict | None = None
+        self._session_epoch: int = 0
+        self._session_event = asyncio.Event()
         self.text_queues: list[asyncio.Queue] = []   # 文本回传订阅者（WS，多客户端广播）
         self._text_log: list[tuple[int, str]] = []   # 有界文本日志 [(seq, text)]，不随窗口清
         self._seq: int = 0                            # 文本序号，单调递增，永不复位
@@ -111,6 +129,44 @@ class InjectRelay:
     def auth_mode(self) -> str:
         """数据面鉴权模式（cidr/anon/refused）；未判定时 unknown（观测用）。"""
         return self.data_auth.mode if self.data_auth is not None else "unknown"
+
+    @property
+    def downstream_connected(self) -> bool:
+        """下游 hook 是否已连上（且连接未关闭）。"""
+        w = self.downstream_writer
+        if w is None:
+            return False
+        try:
+            closing = w.is_closing()
+        except Exception:
+            closing = False
+        return not closing
+
+    def public_session(self) -> dict | None:
+        """当前/最近会话的可观测字段（不含音频内容，供 /api/inject* 观测）。"""
+        session = self._current_session
+        if session is None:
+            return None
+        return {
+            "id": session["epoch"],
+            "active": bool(session["active"]),
+            "opened_at": session["opened_at"],
+            "closed_at": session["closed_at"],
+            "closed_reason": session["closed_reason"],
+            "up_bytes": session["up_bytes"],
+            "down_bytes": session["down_bytes"],
+            "dropped_bytes": session["dropped_bytes"],
+            "discarded_bytes": session["discarded_bytes"],
+            "queued_bytes": session["queued_bytes"],
+            "queue_peak_bytes": session["queue_peak_bytes"],
+            "downstream_connected": self.downstream_connected,
+            "accounted": (
+                session["up_bytes"] == session["down_bytes"]
+                and session["dropped_bytes"] == 0
+                and session["discarded_bytes"] == 0
+                and session["queued_bytes"] == 0
+            ),
+        }
 
     @staticmethod
     def _disabled_response() -> web.Response:
@@ -132,75 +188,134 @@ class InjectRelay:
         )
 
     def open_session(self) -> None:
-        """开窗：允许上行数据入队。
+        """开窗：创建全新会话队列（清空/隔离上一窗残留）。
 
         ⚠️ 不清理 `_text_log`——文本回放跨窗口保留（见类文档）。
-        窗口语义只约束「上行音频是否转发」与「实时闸门」，不约束文本历史。
+        严格单会话互斥：上一窗未关时再次 open 抛 RuntimeError（HTTP 层已先拦截）。
+        下游 hook 连接保持（连接跨窗复用）不再随关窗断开。
         """
+        if self.active:
+            raise RuntimeError("injection window already open")
+        self._session_epoch += 1
+        epoch = self._session_epoch
+        now = time.time()
+        session = {
+            "epoch": epoch,
+            "opened_at": now,
+            "opened_monotonic": time.monotonic(),
+            "closed_at": None,
+            "closed_reason": None,
+            "active": True,
+            "up_bytes": 0,
+            "down_bytes": 0,
+            "dropped_bytes": 0,
+            "discarded_bytes": 0,
+            "queued_bytes": 0,
+            "queue_peak_bytes": 0,
+            "queue": asyncio.Queue(maxsize=self.SESSION_QUEUE_MAX),
+        }
+        self._current_session = session
+        self.chunks = session["queue"]
         self.active = True
         self._window_start_seq = self._seq
         self.stats["sessions"] += 1
+        self._session_event.set()
         self._notify_subscribers("window_open")
-        logger.info("[InjectRelay] 会话开启（上游可推流）")
+        logger.info(f"[InjectRelay] 会话开启 id={epoch}（上游可推流）")
 
     def close_session(self, reason: str = "closed") -> None:
-        """关窗：丢弃后续上行 + 断开下游 hook（hook 会自动重连等下一窗）。"""
-        if not self.active and self.downstream_writer is None:
+        """关窗：清空当前会话队列残留 + 停止转发。
+
+        下游 hook TCP **保持连接**（不再关窗即断）：避免 hook 5s 退避重连造成
+        下一窗 5s 下游空洞；未发送的队列内容按会话丢弃并计入 discarded_bytes，
+        不会串入下一窗（每窗新建独立队列）。
+        """
+        if not self.active:
             return
+        session = self._current_session
         self.active = False
-        self._notify_subscribers("window_closed")
-        # 断开下游：hook 收到 EOF 后按退避重连，窗口未开时连上也只会被立即断开
-        w = self.downstream_writer
-        if w is not None:
-            self.downstream_writer = None
+        self._session_event.clear()
+        if session is not None and session.get("active"):
+            session["active"] = False
+            session["closed_at"] = time.time()
+            session["closed_reason"] = reason
+            q = session["queue"]
+            while True:
+                try:
+                    item = q.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                if item is not None:
+                    session["discarded_bytes"] += len(item)
+                    session["queued_bytes"] = max(0, session["queued_bytes"] - len(item))
             try:
-                w.close()
-            except Exception:
+                q.put_nowait(None)   # 哨兵：唤醒下游 handler 结束当前会话消费
+            except asyncio.QueueFull:
                 pass
-        logger.info(f"[InjectRelay] 会话关闭 ({reason})，累计 up={self.stats['up_bytes']} down={self.stats['down_bytes']}")
+        self._notify_subscribers("window_closed")
+        if session is not None:
+            logger.info(
+                f"[InjectRelay] 会话关闭 id={session['epoch']} ({reason})，"
+                f"up={session['up_bytes']} down={session['down_bytes']} "
+                f"dropped={session['dropped_bytes']} discarded={session['discarded_bytes']}"
+            )
 
     async def handle_upstream(self, request: web.Request) -> web.Response:
         """POST /api/inject/stream —— PC 上行 PCM（chunked body）。
 
         窗口未开时直接 409 拒绝（客户端应先 POST /api/inject 开窗）。
         模块关闭时 503（fail closed，不分配缓冲、不推进任何统计）。
+        返回会话级字节账（up/down/dropped）与一致性标记。
         """
         if not self.enabled:
             return self._disabled_response()
-        if not self.active:
+        session = self._current_session
+        if not self.active or session is None:
             return web.json_response(
                 {"success": False, "error": "injection window not open"},
                 status=409,
             )
         peer = request.transport.get_extra_info("peername") if request.transport else None
-        logger.info(f"[InjectRelay] 上行开始 peer={peer}")
+        logger.info(f"[InjectRelay] 上行开始 session={session['epoch']} peer={peer}")
         dropped = 0
         try:
             async for chunk in request.content.iter_any():
-                if not self.active:   # 窗口中途关闭 → 停止接收
-                    break
+                if not self.active or self._current_session is not session:
+                    break   # 窗口中途关闭 → 停止接收
+                session["up_bytes"] += len(chunk)
                 self.stats["up_bytes"] += len(chunk)
                 try:
-                    self.chunks.put_nowait(chunk)
+                    session["queue"].put_nowait(chunk)
+                    session["queued_bytes"] += len(chunk)
+                    if session["queued_bytes"] > session["queue_peak_bytes"]:
+                        session["queue_peak_bytes"] = session["queued_bytes"]
                 except asyncio.QueueFull:
-                    dropped += len(chunk)   # 下游阻塞 → 丢弃最旧策略：直接丢新块（保实时性）
+                    dropped += len(chunk)
+                    session["dropped_bytes"] += len(chunk)   # 下游阻塞 → 丢弃新块（保实时性）
             return web.json_response({
                 "success": True,
-                "up_bytes": self.stats["up_bytes"],
-                "dropped_bytes": dropped,
+                "session_id": session["epoch"],
+                "up_bytes": session["up_bytes"],
+                "down_bytes": session["down_bytes"],
+                "dropped_bytes": session["dropped_bytes"],
+                "queued_bytes": session["queued_bytes"],
+                "cumulative_up_bytes": self.stats["up_bytes"],
             })
         except Exception as e:
             logger.warning(f"[InjectRelay] 上行异常: {e}")
             return web.json_response({"success": False, "error": str(e)}, status=500)
         finally:
-            logger.info(f"[InjectRelay] 上行结束 up={self.stats['up_bytes']} dropped={dropped}")
+            logger.info(
+                f"[InjectRelay] 上行结束 session={session['epoch']} "
+                f"up={session['up_bytes']} down={session['down_bytes']} dropped={dropped}"
+            )
 
     async def downstream_server(self, host: str, port: int) -> None:
         """hook 下行 TCP 服务端（:9093）：单客户端，鉴权通过后持续推送缓冲中的 PCM。
 
         连接处理（ticket 12，先认证后推流）：CIDR 判定通过**才**接管
         `downstream_writer`——被拒连接不写入、不推送、直接断开；
-        已有认证连接被新连接顶替时告警（正常只有一台设备，替换=可疑）。
+        已有认证连接被新连接顶替时告警并取消旧 handler（避免旧/新竞争同一队列）。
         """
         async def client_connected(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
             conn_task = asyncio.current_task()
@@ -222,8 +337,17 @@ class InjectRelay:
                 if conn_task is not None:
                     self._conn_tasks.discard(conn_task)
                 return
-            replaced = self.downstream_writer is not None
+            old_state = self._conn_state
+            replaced = old_state is not None
             if replaced:
+                old_state.closing = True
+                old_task = old_state.task
+                if old_task is not None and old_task is not conn_task and not old_task.done():
+                    old_task.cancel()
+                try:
+                    old_state.writer.close()
+                except Exception:
+                    pass
                 logger.warning(
                     f"[InjectRelay] 下游连接替换 auth=ok replaced=true peer={peer_ip}"
                     "（正常仅一台设备，替换需排查同段冒充）"
@@ -232,23 +356,41 @@ class InjectRelay:
                 logger.info(
                     f"[InjectRelay] 下游连接 auth=ok replaced=false peer={peer_ip}"
                 )
+            state = _DownstreamConn(writer=writer, task=conn_task)
+            self._conn_state = state
             self.downstream_writer = writer
+            self._downstream_connected = True
             try:
                 while True:
-                    chunk = await self.chunks.get()
-                    if chunk is None:   # 会话结束哨兵
-                        break
-                    if not self.active and not self.chunks.qsize():
-                        break
-                    writer.write(chunk)
-                    self.stats["down_bytes"] += len(chunk)
-                    await writer.drain()
-            except (ConnectionResetError, BrokenPipeError):
+                    # 等当前有活动会话；连接在窗口关闭期间保持不断开。
+                    if not self.active:
+                        await self._session_event.wait()
+                    session = self._current_session
+                    if session is None or not self.active:
+                        continue
+                    q = session["queue"]
+                    while True:
+                        chunk = await q.get()
+                        if chunk is None:
+                            break          # 会话结束哨兵
+                        if not self.active or self._current_session is not session:
+                            break          # 旧会话残留（正常已被隔离，双保险）
+                        session["queued_bytes"] = max(0, session["queued_bytes"] - len(chunk))
+                        try:
+                            writer.write(chunk)
+                            await writer.drain()
+                        except ConnectionError:
+                            raise
+                        self.stats["down_bytes"] += len(chunk)
+                        session["down_bytes"] += len(chunk)
+            except (asyncio.CancelledError, ConnectionResetError,
+                    BrokenPipeError, ConnectionError):
                 pass
             finally:
-                # 只在自己仍是接管者时清空：被替换后旧处理器退出不得误清新连接
-                if self.downstream_writer is writer:
+                if self._conn_state is state:
+                    self._conn_state = None
                     self.downstream_writer = None
+                    self._downstream_connected = False
                 try:
                     writer.close()
                 except Exception:
@@ -326,7 +468,9 @@ class InjectRelay:
         且第 7/8 条文本相同（不区分就会重复插入）。
         中间快照**不过滤**：语音输入法需要边说话边出字。
         """
-        if not self.active or not text:
+        # 空文本的 is_final=true 是「空终态」信号（云端可能先出 partial 再给空 final）：
+        # 必须广播，否则 PC 只能等到超时、无法区分「空」与「云端无终态」。
+        if not self.active or (not text and not is_final):
             return
         self.stats["texts"] += 1
         self._seq += 1
@@ -444,12 +588,15 @@ class InjectRelay:
         """GET /api/inject/relay —— 中继观测（模块关闭时 503，不泄露任何缓冲内容）。"""
         if not self.enabled:
             return self._disabled_response()
+        session = self.public_session()
         return web.json_response({
             "success": True,
             "enabled": True,
             "active": self.active,
-            "stats": self.stats,
+            "downstream_connected": self.downstream_connected,
+            "stats": dict(self.stats),
             "queue": self.chunks.qsize(),
+            "session": session,
         })
 
 
@@ -475,6 +622,7 @@ class APIServer:
         self.inject_enabled = resolve_inject_enabled(self.config)
         self.inject_relay = InjectRelay(enabled=self.inject_enabled)   # 注入流式中继（数据面）
         self._inject_expire_task: asyncio.Task | None = None
+        self._last_inject_open_monotonic: float = 0.0
         # 票 23：历史点击 worker 任务（cch_click_enabled=False 时不创建）
         self._cch_click_task: asyncio.Task | None = None
         # 收藏即时同步 worker 任务（cch_fav_sync_enabled=False 时不创建）
@@ -1278,7 +1426,9 @@ class APIServer:
                 "active": self.inject_relay.active,
                 # 数据面鉴权模式（ticket 12）：cidr/anon/refused；unknown=尚未 start
                 "auth": self.inject_relay.auth_mode,
+                "downstream_connected": self.inject_relay.downstream_connected,
                 "stats": dict(self.inject_relay.stats),
+                "session": self.inject_relay.public_session(),
             },
         }
 
@@ -1334,6 +1484,31 @@ class APIServer:
             caller = self._caller_tag(request)
 
             if self._truthy_flag(data.get("on")):
+                # 服务端最小开窗间隔（配额/风控保护；默认 0=关闭，可 env 覆盖）
+                try:
+                    min_interval = max(0.0, float(os.environ.get("INJECT_MIN_INTERVAL_S", "0") or 0))
+                except ValueError:
+                    min_interval = 0.0
+                if min_interval > 0 and self._last_inject_open_monotonic > 0:
+                    elapsed = time.monotonic() - self._last_inject_open_monotonic
+                    if elapsed < min_interval:
+                        retry_after = round(min_interval - elapsed, 2)
+                        return web.json_response({
+                            "success": False, "enabled": True, "gate": "closed",
+                            "code": "inject_rate_limited",
+                            "retry_after_s": retry_after,
+                            "error": f"inject open interval >= {min_interval}s (rate limited)",
+                        }, status=429)
+                # 严格单会话互斥：窗口未关时拒绝再次开窗（明确 409 + 当前剩余秒）
+                if self.inject_relay.active or EventManager.injection_gate_active():
+                    return web.json_response({
+                        "success": False,
+                        "enabled": True,
+                        "gate": "open" if EventManager.injection_gate_active() else "closed",
+                        "remaining": round(EventManager.injection_gate_remaining(), 1),
+                        "code": "inject_window_active",
+                        "error": "injection window already open; close before opening a new session",
+                    }, status=409)
                 duration = self._parse_inject_duration(data.get("duration"))
                 result = await open_injection_window(
                     EventManager,
@@ -1359,6 +1534,7 @@ class APIServer:
                         status=503,
                     )
 
+                self._last_inject_open_monotonic = time.monotonic()
                 self._schedule_inject_expiry(result.remaining)
                 logger.info(
                     f"[APIServer] /api/inject 开窗 caller={caller} "
@@ -1371,6 +1547,10 @@ class APIServer:
                     "remaining": result.remaining,
                     "ttl": result.ttl,
                     "wakeup": result.wakeup,
+                    "session_id": (
+                        self.inject_relay.public_session() or {}
+                    ).get("id"),
+                    "downstream_connected": self.inject_relay.downstream_connected,
                 })
 
             # 关窗幂等：未开窗时重复调用同样返回 closed，不报错。
@@ -1417,7 +1597,9 @@ class APIServer:
             "relay": {
                 "active": self.inject_relay.active,
                 "auth": self.inject_relay.auth_mode,
+                "downstream_connected": self.inject_relay.downstream_connected,
                 "stats": dict(self.inject_relay.stats),
+                "session": self.inject_relay.public_session(),
             },
         })
 
