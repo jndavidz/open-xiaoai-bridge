@@ -46,7 +46,7 @@ MODELS: dict[str, str] = {
     "tencent-16k-zh-PY": "16k_zh-PY",
     "tencent-16k-en": "16k_en",
 }
-DEFAULT_MODEL = "tencent-16k-zh"
+DEFAULT_MODEL = "tencent-16k-zh-PY"  # Vibe coding 场景默认：中英混说
 
 
 class AsrUpstreamError(Exception):
@@ -184,17 +184,21 @@ def split_pcm_chunks(pcm: bytes, max_s: float = CHUNK_MAX_S) -> list[bytes]:
 
 
 async def sentence_recognition(
-    session: aiohttp.ClientSession, wav: bytes, engine: str, secret_id: str, secret_key: str
+    session: aiohttp.ClientSession, wav: bytes, engine: str, secret_id: str, secret_key: str,
+    hotwords: str = "",
 ) -> str:
     """调用 SentenceRecognition，返回识别文本；上游错误统一抛 AsrUpstreamError。"""
     ts = int(time.time())
-    payload = json.dumps({
+    body = {
         "EngSerViceType": engine,
         "SourceType": 1,
         "VoiceFormat": "wav",
         "Data": base64.b64encode(wav).decode("ascii"),
         "DataLen": len(wav),
-    }, separators=(",", ":"))
+    }
+    if hotwords:
+        body["HotwordList"] = hotwords  # 临时热词表，形如 "pnpm|11,TypeScript|8"
+    payload = json.dumps(body, separators=(",", ":"))
     headers = {
         "Authorization": tc3_authorization(payload, secret_id, secret_key, ts),
         "Content-Type": CONTENT_TYPE,
@@ -274,12 +278,14 @@ async def handle_v1_transcriptions(request: web.Request, server) -> web.Response
             return _err("audio chunk too large", "audio_too_large", 413)
         chunks.append(wav)
 
+    hotwords = os.environ.get("TENCENT_ASR_HOTWORDS", "").strip()
     t0 = time.monotonic()
     texts: list[str] = []
     try:
         async with aiohttp.ClientSession() as session:
             for wav in chunks:
-                text = await sentence_recognition(session, wav, engine, secret_id, secret_key)
+                text = await sentence_recognition(
+                    session, wav, engine, secret_id, secret_key, hotwords=hotwords)
                 if text:
                     texts.append(text)
     except AsrUpstreamError as e:

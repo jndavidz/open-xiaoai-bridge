@@ -126,6 +126,31 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cm.exception.status, 429)
         self.assertEqual(cm.exception.code, "LimitExceeded.RequestLimitExceeded")
 
+    async def test_hotword_list_in_payload(self):
+        seen = {}
+
+        class FakeResp:
+            status = 200
+            async def json(self, content_type=None):
+                return {"Response": {"Result": "用PNPM装一下typescript依赖"}}
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                return False
+
+        class FakeSession:
+            def post(self, url, data=None, headers=None, timeout=None):
+                seen["payload"] = json.loads(data)
+                return FakeResp()
+
+        result = await tasr.sentence_recognition(
+            FakeSession(), b"wav", "16k_zh-PY", "id", "key",
+            hotwords="pnpm|11,TypeScript|8",
+        )
+        self.assertEqual(result, "用PNPM装一下typescript依赖")
+        self.assertEqual(seen["payload"].get("HotwordList"), "pnpm|11,TypeScript|8")
+        self.assertEqual(seen["payload"]["EngSerViceType"], "16k_zh-PY")
+
 
 if __name__ == "__main__":
     unittest.main()
