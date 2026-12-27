@@ -414,6 +414,11 @@ class SpeakerManager:
             res = await self.device.sleep()
         return bool(res.ok)
 
+    async def wake_injection(self):
+        """注入开窗唤醒（src=0/event=0，打开云端 ASR 会话）。"""
+        res = await self.device.wake_injection()
+        return bool(res.ok)
+
     async def ask_xiaoai(self, text: str, silent=False):
         """
         把文字指令交给原来的小爱执行

@@ -528,6 +528,12 @@ class SpeakerFacadeTest(_Base):
 
         self.device.reset()
         self.device.on("event_notify", '{"code": 0}')
+        self.assertTrue(_run(self.speaker.wake_injection()))
+        self.assertIn('{"src":0,"event":0}', self.device.calls[0][0])
+        self.assertNotIn('{"src":1,"event":0}', self.device.calls[0][0])
+
+        self.device.reset()
+        self.device.on("event_notify", '{"code": 0}')
         self.assertTrue(_run(self.speaker.wake_up(awake=False)))
         script = self.device.calls[0][0]
         self.assertIn('"event":7', script)

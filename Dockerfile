@@ -76,7 +76,7 @@ WORKDIR /app
 # 设备 dropbear 仅提供 ssh-rsa 算法，客户端参数见 deploy/config.py event_plane 注释。
 RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true \
     && apt-get update && apt-get install -y --no-install-recommends \
-    libzstd1 ca-certificates openssh-client \
+    libzstd1 ca-certificates openssh-client ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /app/.venv /app/.venv
@@ -84,6 +84,8 @@ COPY main.py .
 COPY config.py .
 COPY core ./core
 COPY scripts ./scripts
+# LX06 自动挂载双 hook 的 32-bit ARM ELF 产物（源 scripts/pc-inject/assets/）
+COPY assets ./assets
 
 
 # Ensure sherpa_onnx can locate onnxruntime shared library at runtime.

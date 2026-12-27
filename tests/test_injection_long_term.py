@@ -42,12 +42,20 @@ from core.services.inject_control import (  # noqa: E402
 
 
 class FakeSpeaker:
-    """SpeakerManager 替身：记录 wake_up 调用，可返回 False 或抛异常。"""
+    """SpeakerManager 替身：记录 wake_up / wake_injection 调用，可返回 False 或抛异常。"""
 
-    def __init__(self, result=True, exc=None):
+    def __init__(self, result=True, exc=None, has_injection=True):
         self.result = result
         self.exc = exc
         self.calls: list[tuple[bool, bool]] = []
+        self.injection_calls = 0
+        self._has_injection = has_injection
+
+    async def wake_injection(self):
+        self.injection_calls += 1
+        if self.exc is not None:
+            raise self.exc
+        return self.result
 
     async def wake_up(self, awake=True, silent=True):
         self.calls.append((awake, silent))
@@ -385,6 +393,7 @@ class EnabledWindowTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.runtime.events.reset()
         self.speaker.calls.clear()
+        self.speaker.injection_calls = 0
         self._env_saved = os.environ.pop(ENV_INJECT_ENABLE, None)
         self.server = self.mod.APIServer(host="127.0.0.1", port=9092)
 
@@ -404,7 +413,8 @@ class EnabledWindowTest(unittest.IsolatedAsyncioTestCase):
         # 闸门 + 中继 + 唤醒三者同开
         self.assertTrue(self.runtime.events.injection_gate_active())
         self.assertTrue(self.server.inject_relay.active)
-        self.assertEqual(self.speaker.calls, [(True, True)])
+        self.assertEqual(self.speaker.injection_calls, 1)
+        self.assertEqual(self.speaker.calls, [])
 
         resp = await self.server.handle_inject(FakeRequest({"on": False}))
         self.assertEqual(resp.status, 200)
@@ -449,6 +459,21 @@ class EnabledWindowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status, 200)
         self.assertEqual(self.runtime.events.last_duration, FakeEventManager.INJECTION_GATE_TTL)
         await self.server.handle_inject(FakeRequest({"on": False}))
+
+    async def test_inject_status_exposes_wake_mode_and_isolation_required(self):
+        old = os.environ.get("INJECT_REQUIRE_ISOLATION")
+        os.environ["INJECT_REQUIRE_ISOLATION"] = "1"
+        try:
+            resp = await self.server.handle_inject_status(FakeRequest())
+            self.assertEqual(resp.status, 200)
+            body = _json(resp)
+            self.assertEqual(body["wake_mode"], "local_multirounds")
+            self.assertTrue(body["isolation_required"])
+        finally:
+            if old is None:
+                os.environ.pop("INJECT_REQUIRE_ISOLATION", None)
+            else:
+                os.environ["INJECT_REQUIRE_ISOLATION"] = old
 
     async def test_server_min_open_interval_429(self):
         old = os.environ.get("INJECT_MIN_INTERVAL_S")
@@ -556,7 +581,8 @@ class WindowAtomicityTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runtime.events.last_duration, 5)
         self.assertTrue(self.runtime.events.injection_gate_active())
         self.assertTrue(relay.active)
-        self.assertEqual(speaker.calls, [(True, True)])
+        self.assertEqual(speaker.injection_calls, 1)
+        self.assertEqual(speaker.calls, [])
 
     async def test_wake_returns_false_rolls_back(self):
         relay = self.InjectRelay(enabled=True)

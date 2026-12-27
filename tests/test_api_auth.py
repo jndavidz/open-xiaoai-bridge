@@ -82,6 +82,8 @@ class RouteClassificationTest(unittest.TestCase):
             "/api/inject",
             "/api/inject/stream",
             "/api/tts/doubao",
+            "/v1/audio/transcriptions",
+            "/api/v1/audio/transcriptions",
         ):
             self.assertEqual(classify_route(path, "POST"), KIND_WRITE, path)
 

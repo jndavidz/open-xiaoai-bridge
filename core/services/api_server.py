@@ -277,38 +277,53 @@ class InjectRelay:
             )
         peer = request.transport.get_extra_info("peername") if request.transport else None
         logger.info(f"[InjectRelay] 上行开始 session={session['epoch']} peer={peer}")
-        dropped = 0
         try:
-            async for chunk in request.content.iter_any():
-                if not self.active or self._current_session is not session:
-                    break   # 窗口中途关闭 → 停止接收
-                session["up_bytes"] += len(chunk)
-                self.stats["up_bytes"] += len(chunk)
-                try:
-                    session["queue"].put_nowait(chunk)
-                    session["queued_bytes"] += len(chunk)
-                    if session["queued_bytes"] > session["queue_peak_bytes"]:
-                        session["queue_peak_bytes"] = session["queued_bytes"]
-                except asyncio.QueueFull:
-                    dropped += len(chunk)
-                    session["dropped_bytes"] += len(chunk)   # 下游阻塞 → 丢弃新块（保实时性）
-            return web.json_response({
-                "success": True,
-                "session_id": session["epoch"],
-                "up_bytes": session["up_bytes"],
-                "down_bytes": session["down_bytes"],
-                "dropped_bytes": session["dropped_bytes"],
-                "queued_bytes": session["queued_bytes"],
-                "cumulative_up_bytes": self.stats["up_bytes"],
-            })
+            result = await self.push_bytes(request.content.iter_any(), session)
+            return web.json_response({"success": True, **result})
         except Exception as e:
             logger.warning(f"[InjectRelay] 上行异常: {e}")
             return web.json_response({"success": False, "error": str(e)}, status=500)
         finally:
             logger.info(
                 f"[InjectRelay] 上行结束 session={session['epoch']} "
-                f"up={session['up_bytes']} down={session['down_bytes']} dropped={dropped}"
+                f"up={session['up_bytes']} down={session['down_bytes']} "
+                f"dropped={session['dropped_bytes']}"
             )
+
+    async def push_bytes(self, chunks, session=None) -> dict:
+        """把字节块推入当前会话队列（供 HTTP 上行与 bridge 内转写端点共用）。"""
+        session = session or self._current_session
+        if not self.active or session is None:
+            raise RuntimeError("injection window not open")
+        dropped = 0
+        if hasattr(chunks, "__aiter__"):
+            iterator = chunks
+        else:
+            async def _sync_chunks(seq):
+                for item in seq:
+                    yield item
+            iterator = _sync_chunks(chunks)
+        async for chunk in iterator:
+            if not self.active or self._current_session is not session:
+                break   # 窗口中途关闭 → 停止接收
+            session["up_bytes"] += len(chunk)
+            self.stats["up_bytes"] += len(chunk)
+            try:
+                session["queue"].put_nowait(chunk)
+                session["queued_bytes"] += len(chunk)
+                if session["queued_bytes"] > session["queue_peak_bytes"]:
+                    session["queue_peak_bytes"] = session["queued_bytes"]
+            except asyncio.QueueFull:
+                dropped += len(chunk)
+                session["dropped_bytes"] += len(chunk)   # 下游阻塞 → 丢弃新块（保实时性）
+        return {
+            "session_id": session["epoch"],
+            "up_bytes": session["up_bytes"],
+            "down_bytes": session["down_bytes"],
+            "dropped_bytes": session["dropped_bytes"],
+            "queued_bytes": session["queued_bytes"],
+            "cumulative_up_bytes": self.stats["up_bytes"],
+        }
 
     async def downstream_server(self, host: str, port: int) -> None:
         """hook 下行 TCP 服务端（:9093）：单客户端，鉴权通过后持续推送缓冲中的 PCM。
@@ -664,7 +679,7 @@ class APIServer:
         日志只记调用方与错误码，不打印 token 明文。
         """
         path = request.path
-        if not path.startswith("/api/"):
+        if not (path.startswith("/api/") or path.startswith("/v1/")):
             return await handler(request)
         if path == "/api/admin" or path.startswith("/api/admin/"):
             return await handler(request)
@@ -726,6 +741,9 @@ class APIServer:
         self.app.router.add_post("/api/interrupt", self.handle_stop)
         self.app.router.add_post("/api/audio_input", self.handle_audio_input)  # T7.6 恢复通道
         self.app.router.add_post("/api/inject", self.handle_inject)  # ASR 注入窗口（闸门A + P2唤醒）
+        self.app.router.add_get("/v1/models", self.handle_v1_models)  # CODEG 服务商模型探测
+        self.app.router.add_post("/v1/audio/transcriptions", self.handle_v1_transcriptions)  # CODEG 兼容 LX06 转写
+        self.app.router.add_post("/api/v1/audio/transcriptions", self.handle_v1_transcriptions)
         self.app.router.add_get("/api/inject", self.handle_inject_status)
         self.app.router.add_post("/api/external/text", self.handle_external_text)  # 外部 ASR 文本入口（B-37）
         self.app.router.add_post("/api/external/np", self.handle_external_np)  # CCH 音乐事件（票 03 编排面）
@@ -1551,6 +1569,8 @@ class APIServer:
                         self.inject_relay.public_session() or {}
                     ).get("id"),
                     "downstream_connected": self.inject_relay.downstream_connected,
+                    "wake_mode": "local_multirounds",
+                    "isolated": bool(data.get("isolated")),
                 })
 
             # 关窗幂等：未开窗时重复调用同样返回 closed，不报错。
@@ -1571,6 +1591,34 @@ class APIServer:
                 {"success": False, "error": str(e)},
                 status=500,
             )
+
+    async def handle_v1_models(self, request: web.Request) -> web.Response:
+        """GET /v1/models —— OpenAI 兼容模型列表（LX06 注入 + 腾讯云 ASR）。"""
+        from core.services.lx06_transcribe import handle_v1_models as lx06_models
+        from core.services.tencent_asr_transcribe import handle_v1_models as tencent_models
+        r_lx06 = await lx06_models(request, self)
+        r_tencent = await tencent_models(request, self)
+        data = json.loads(r_lx06.text)["data"] + json.loads(r_tencent.text)["data"]
+        return web.json_response({"object": "list", "data": data})
+
+    async def handle_v1_transcriptions(self, request: web.Request) -> web.Response:
+        """POST /v1/audio/transcriptions —— 按 model 分流 LX06 注入 / 腾讯云 ASR。"""
+        from core.services.lx06_transcribe import handle_v1_transcriptions as lx06_transcribe
+        from core.services.tencent_asr_transcribe import (
+            DEFAULT_MODEL, handle_v1_transcriptions as tencent_transcribe,
+            is_tencent_model, parse_multipart,
+        )
+        body = await request.read()
+        model = DEFAULT_MODEL
+        try:
+            parts = parse_multipart(request.headers.get("Content-Type", ""), body)
+            if parts.get("model"):
+                model = parts["model"].decode("utf-8", "replace").strip()
+        except ValueError:
+            pass
+        if is_tencent_model(model):
+            return await tencent_transcribe(request, self)
+        return await lx06_transcribe(request, self)
 
     async def handle_inject_status(self, request: web.Request) -> web.Response:
         """
@@ -1594,6 +1642,8 @@ class APIServer:
             "enabled": True,
             "gate": "open" if EventManager.injection_gate_active() else "closed",
             "remaining": EventManager.injection_gate_remaining(),
+            "wake_mode": "local_multirounds",
+            "isolation_required": self._truthy_flag(os.environ.get("INJECT_REQUIRE_ISOLATION", "0")),
             "relay": {
                 "active": self.inject_relay.active,
                 "auth": self.inject_relay.auth_mode,

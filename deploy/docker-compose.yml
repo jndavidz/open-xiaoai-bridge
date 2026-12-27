@@ -29,6 +29,20 @@ services:
       - INJECT_ALLOW_ANON=${INJECT_ALLOW_ANON:-}
       # 服务端最小开窗间隔（秒，配额/风控退避；留空/0=关闭）
       - INJECT_MIN_INTERVAL_S=${INJECT_MIN_INTERVAL_S:-}
+      # 要求设备侧 AIVS 隔离 hook 生效（LX06 生产安全门槛，客户端按此标记）
+      - INJECT_REQUIRE_ISOLATION=${INJECT_REQUIRE_ISOLATION:-}
+      # CODEG 兼容 LX06 转写端点（/v1/audio/transcriptions）：默认全关
+      - INJECT_API_ENABLE=${INJECT_API_ENABLE:-}
+      - INJECT_API_TIMEOUT_S=${INJECT_API_TIMEOUT_S:-}
+      - INJECT_HOOK_AUTO_ON=${INJECT_HOOK_AUTO_ON:-}
+      - INJECT_HOOK_AUTO_OFF=${INJECT_HOOK_AUTO_OFF:-}
+      - INJECT_API_DUMP=${INJECT_API_DUMP:-}
+      - INJECT_API_TARGET_PEAK=${INJECT_API_TARGET_PEAK:-}
+      # 腾讯云 ASR 转写分支（POST /v1/audio/transcriptions, model=tencent-*）：默认全关
+      - TENCENT_ASR_ENABLE=${TENCENT_ASR_ENABLE:-}
+      - TENCENT_ASR_SECRET_ID=${TENCENT_ASR_SECRET_ID:-}
+      - TENCENT_ASR_SECRET_KEY=${TENCENT_ASR_SECRET_KEY:-}
+      - TENCENT_ASR_ENGINE=${TENCENT_ASR_ENGINE:-16k_zh}
       # 外部 ASR 文本入口（B-37，可选）：限源 CIDR，逗号分隔；未配置且开关开启 ⇒ 拒绝监听（fail closed）
       - EXTERNAL_TEXT_ALLOW_CIDR=${EXTERNAL_TEXT_ALLOW_CIDR:-}
       # 每轮延迟埋点（可选）：留空=关闭；1/true/yes/on=开启（每轮一条 [TurnTrace] 数值行）

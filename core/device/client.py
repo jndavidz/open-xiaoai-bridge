@@ -67,6 +67,9 @@ BOOT_SET = "fw_env -s boot_part {partition} >/dev/null 2>&1 && echo $(fw_env -g 
 
 WAKE_SILENT = 'ubus call pnshelper event_notify \'{"src":1,"event":0}\''
 WAKE_LOUD = 'ubus call pnshelper event_notify \'{"src":0,"event":0}\''
+# 注入开窗专用：src=0/event=0 是唯一真机验证可打开多轮 ASR 会话的通道
+# （WAKE_SILENT 的 src=1 为双死路，见 docs/devices/lx06/pnshelper-event-space.md §3.7）
+WAKE_INJECTION = WAKE_LOUD
 SLEEP = """
                 ubus call pnshelper event_notify '{"src":3, "event":7}'
                 sleep 0.1
@@ -701,6 +704,11 @@ class DeviceCapabilities:
     async def wake(self, silent: bool = True) -> CapabilityResult:
         spec = resolve_capability("wake")
         return await self._invoke(spec, WAKE_SILENT if silent else WAKE_LOUD)
+
+    async def wake_injection(self) -> CapabilityResult:
+        """注入开窗：发 src=0/event=0 打开 pnshelper multirounds ASR 会话。"""
+        spec = resolve_capability("wake")
+        return await self._invoke(spec, WAKE_INJECTION)
 
     async def sleep(self) -> CapabilityResult:
         spec = resolve_capability("sleep")

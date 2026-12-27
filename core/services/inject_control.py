@@ -234,7 +234,7 @@ async def open_injection_window(events, relay, speaker, duration: float | None =
     Args:
         events: `WakeupSessionManager`（或测试替身），需提供 open/close/remaining。
         relay: `InjectRelay`（或测试替身），需提供 open_session/close_session。
-        speaker: `SpeakerManager`（或测试替身），需提供 `wake_up(awake, silent)`。
+        speaker: `SpeakerManager`（或测试替身），需提供 `wake_injection()` 或 `wake_up(awake, silent)`。
         duration: 闸门有效期（秒）；None = 使用 EventManager 默认 TTL。
 
     Returns:
@@ -272,7 +272,11 @@ async def open_injection_window(events, relay, speaker, duration: float | None =
         )
 
     try:
-        woken = await speaker.wake_up(awake=True, silent=True)
+        if hasattr(speaker, "wake_injection"):
+            woken = await speaker.wake_injection()
+        else:
+            # 旧测试替身兼容：无专用注入唤醒时退到非静默（src=0/event=0）
+            woken = await speaker.wake_up(awake=True, silent=False)
     except Exception as exc:
         _close_quietly(events, relay)
         return WindowResult(
